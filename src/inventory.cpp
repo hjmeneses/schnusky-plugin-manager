@@ -21,6 +21,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <obs-module.h>
 #include <util/bmem.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -398,18 +399,26 @@ Inventory collect()
 	const LogIndex log = readLog();
 	inv.logPath = nativePath(log.path);
 
-	// Ubicaciones conocidas. La de los módulos de OBS sale de cualquier módulo del núcleo
 	Locations loc;
 	QVector<ModuleInfo> loaded;
 	obs_enum_modules([](void *param,
 			    obs_module_t *mod) { static_cast<QVector<ModuleInfo> *>(param)->append(describe(mod)); },
 			 &loaded);
+#ifdef _WIN32
+	// obs-plugins\64bit, la carpeta vieja de plugins, junto a bin\64bit\obs64.exe. Desde OBS 33 el núcleo vive
+	// en core\<módulo>\, así que ya no sirve deducirla de un módulo del núcleo
+	const QDir appDir(QCoreApplication::applicationDirPath());
+	const QString legacyDir = appDir.absoluteFilePath(QStringLiteral("../../obs-plugins/64bit"));
+	if (QFileInfo(legacyDir).isDir())
+		loc.obsPluginsDir = QDir::cleanPath(legacyDir);
+#else
 	for (const ModuleInfo &m : loaded) {
 		if (m.core && !m.binary.isEmpty()) {
 			loc.obsPluginsDir = QFileInfo(m.binary).absolutePath();
 			break;
 		}
 	}
+#endif
 #ifdef _WIN32
 	for (const char *env : {"ProgramData", "APPDATA"}) {
 		const QString base = qEnvironmentVariable(env);
