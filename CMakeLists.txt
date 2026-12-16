@@ -16,7 +16,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
-# Para consultar GitHub y el catálogo (hito 2): OBS ya trae libcurl (Windows) o la usa del sistema (macOS, Linux)
+# Para consultar GitHub, el catálogo y el foro (hito 2): OBS ya trae libcurl (Windows) o la usa del sistema (macOS, Linux)
 find_package(CURL REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE CURL::libcurl)
 
@@ -43,7 +43,17 @@ if(ENABLE_QT)
   endif()
 endif()
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/inventory.cpp src/manager-dialog.cpp)
+target_sources(
+  ${CMAKE_PROJECT_NAME}
+  PRIVATE
+    src/plugin-main.cpp
+    src/inventory.cpp
+    src/manager-dialog.cpp
+    src/version.cpp
+    src/http.cpp
+    src/store.cpp
+    src/checker.cpp
+)
 
 if(WIN32)
   # VERSIONINFO de las DLL (versión instalada, SPEC.md sección 6)

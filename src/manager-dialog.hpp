@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 class QCheckBox;
 class QLabel;
+class QPushButton;
 class QTabWidget;
 class QTableWidget;
 
@@ -32,17 +33,27 @@ class ManagerDialog : public QDialog {
 public:
 	explicit ManagerDialog(QWidget *parent);
 
-	void refresh();
+	// Vuelve a leer el inventario y revisa versiones; force ignora la caché de 24 h
+	void refresh(bool force = false);
 
 private:
 	void fillPlugins();
 	void fillProblems();
-	void applyCoreFilter();
+	void fillResults();
+	void updateStatus(int done = -1, int total = -1);
+	void applyFilter();
+	void showMenu(const QPoint &pos);
+	void exportList();
+	void openSettings();
+	const spm::Plugin *pluginAt(int row) const;
 
 	spm::Inventory inventory_;
 	QLabel *summary_ = nullptr;
+	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;
 	QTableWidget *problems_ = nullptr;
 	QCheckBox *showCore_ = nullptr;
+	QCheckBox *onlyUpdates_ = nullptr;
+	QPushButton *checkNow_ = nullptr;
 };
