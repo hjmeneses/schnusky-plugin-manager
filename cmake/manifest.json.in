@@ -1,0 +1,18 @@
+{
+  "display_name": "Schnusky Plugin Manager",
+  "id": "com.github.hjmeneses.schnusky-plugin-manager",
+  "version": "@PLUGIN_VERSION@",
+  "authors": [
+    "hjmeneses"
+  ],
+  "name": "schnusky-plugin-manager",
+  "description": "See which OBS plugins are out of date and keep them updated, without slowing OBS down at startup",
+  "os_arch": "windows-x64, macos, ubuntu-x86_64",
+  "urls": {
+    "repository": "https://github.com/hjmeneses/schnusky-plugin-manager",
+    "website": "https://github.com/hjmeneses/schnusky-plugin-manager",
+    "support": "https://github.com/hjmeneses/schnusky-plugin-manager/issues"
+  },
+  "has_banner": false,
+  "has_icon": false
+}

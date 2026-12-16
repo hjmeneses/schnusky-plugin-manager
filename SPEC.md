@@ -1,0 +1,136 @@
+# Schnusky Plugin Manager: especificación
+
+Estado: borrador para revisión (2026-12-16). No hay código todavía.
+
+## 1. Problema
+
+Hoy el inventario y las actualizaciones de plugins de OBS se hacen a mano o con StreamUP:
+
+- El administrador de OBS 33 solo activa/desactiva; no sabe de versiones nuevas y muestra nombre/versión solo si el plugin trae `data/manifest.json`.
+- StreamUP (único uso: su chequeo de plugins) corre en **cada arranque**, lee el log completo **una vez por cada uno de los 176 plugins del catálogo**, y coincide con un hueco de 25–37 s tras "OBS finished loading" en los últimos 6 arranques. No detecta plugins fuera de su catálogo (ninguno de los nuestros) ni los que no escriben versión en el log.
+- Problemas reales encontrados a mano el 2026-12-16 que nadie avisa: DLL duplicadas (StreamUP, atkaudio), plugins en formato legado (`bin\64bit`), restos de versiones viejas en `Program Files`, carpetas `.bak` dentro de `plugins\`, plugins desactualizados (Background Removal 1.1.13, Live Background Removal Lite 3.6.0, jrDockie).
+
+## 2. Objetivo
+
+Un plugin nativo (C++/Qt, base obs-plugintemplate como los demás) que:
+
+1. Hace inventario de todos los módulos cargados y de dónde vienen.
+2. Dice qué versión hay instalada y cuál es la última, de forma confiable.
+3. Instala/actualiza con respaldo y vuelta atrás, dejando el formato nuevo.
+4. Avisa de problemas de instalación (duplicados, legado, restos).
+5. **No cuesta nada al arrancar OBS.**
+
+## 3. No objetivos (v1)
+
+- Tienda/descubrimiento de plugins nuevos (buscar en GitHub). Posible v2.
+- Activar/desactivar módulos: ya lo hace el administrador de OBS.
+- Instalar en macOS/Linux. El código compila en las 3 plataformas (CI de la plantilla), pero instalar/actualizar es solo Windows en v1; en Linux/macOS solo inventario y chequeo.
+- Temas de OBS (StreamUP los revisa con `[THEME_CHECK]`).
+
+## 4. Interfaz
+
+- Entrada en **Herramientas → Schnusky Plugin Manager…** (diálogo no modal, no dock).
+- Tabla: plugin, origen (núcleo / nuevo / legado / Program Files), instalada, última, canal (estable/beta), estado, acción.
+- Estados: al día, actualización disponible, versión desconocida, sin fuente, falló al cargar, problema de instalación.
+- Pestaña "Salud": la lista de problemas de la sección 8 con su arreglo propuesto.
+- Botón "Revisar ahora". Sin ventanas emergentes al arrancar OBS.
+
+## 5. Inventario
+
+Fuente: `obs_enum_modules()` → por módulo: nombre de archivo, ruta binaria, ruta de datos, si es núcleo (`obs_is_core_module`) o legado (`obs_is_legacy_module`).
+
+Además se recorre el disco para lo que OBS no cargó:
+
+- `C:\ProgramData\obs-studio\plugins\*` (nuevo y `bin\64bit`).
+- `C:\Program Files\obs-studio\obs-plugins\64bit\*.dll` que no estén en la lista de núcleo.
+- `%APPDATA%\obs-studio\plugins\*` si existe.
+- Las líneas `Skipping legacy plugin` y `Failed to load` del log actual.
+
+## 6. Versión instalada
+
+Cadena de prioridad; la primera que responde gana y se muestra de dónde salió:
+
+1. `data/manifest.json` → `version` (lo que lee OBS en `libobs/obs-module.c`).
+2. Línea del log actual: la `searchString` del catálogo de StreamUP para ese módulo, o la genérica `[<módulo>] … version X.Y.Z`. **El log se lee una sola vez** y se indexa por módulo.
+3. VERSIONINFO de la DLL, **descartándola si coincide con la versión de OBS** (caso jrDockie 1.5: Windows decía 32.0.1 porque se compiló dentro del árbol de OBS).
+4. Desconocida. Nunca se adivina.
+
+## 7. Última versión
+
+Se resuelve la fuente por módulo, en este orden:
+
+1. `manifest.json` → `urls.repository` si es GitHub.
+2. Archivo local de mapeo `plugin_config/schnusky-plugin-manager/sources.json` (módulo → repo o URL), editable desde la UI. Se precarga con nuestros 18 repos.
+3. Catálogo de StreamUP (`https://api.streamup.tips/plugins`, JSON público): `version`, `downloads.windows`, `url` del foro. Si `downloads.windows` es de GitHub Releases, se usa ese repo.
+
+Con un repo de GitHub: `GET /repos/{r}/releases` (sin autenticación, 60 peticiones/hora; se guarda ETag y se responde con 304 para no gastar cupo). Token de GitHub opcional en ajustes.
+
+Canal: si la versión instalada es prerelease (p. ej. `2.0.0-beta.2`), se sigue el canal beta de ese plugin; si no, solo estables. Se puede cambiar por plugin.
+
+Comparación de versiones: semver con prerelease; formatos de 1 a 4 números como en StreamUP.
+
+**Cuándo se consulta la red:** al abrir el diálogo o con "Revisar ahora". Opcional: una vez al día en segundo plano, 2 minutos después de que OBS termine de cargar, en un hilo propio y sin tocar el hilo de la UI. Caché en `plugin_config/schnusky-plugin-manager/cache.json` (24 h).
+
+## 8. Salud de la instalación
+
+| Problema | Cómo se detecta | Arreglo propuesto |
+|---|---|---|
+| DLL duplicada | mismo módulo en raíz y en `bin\64bit`, o en ProgramData y Program Files | quitar la copia que OBS salta (con respaldo) |
+| Formato legado | DLL en `plugins\<m>\bin\64bit\` | mover a `plugins\<m>\` (solo si no hay instalador que la vuelva a poner; avisar en ese caso) |
+| Plugin de terceros en Program Files | DLL en `obs-plugins\64bit` que no es del núcleo | ofrecer moverlo a ProgramData o reinstalar desde su fuente |
+| Carpetas sueltas en `plugins\` | nombre que no corresponde a ningún módulo (`*.bak`, `*.1.37.0.bak`) | mover fuera, a la carpeta de respaldos |
+| Sin manifest | módulo de terceros sin `data/manifest.json` | solo aviso |
+| Falló al cargar | línea `Failed to load module` del log | aviso con la causa del log |
+
+## 9. Instalar y actualizar (Windows)
+
+1. **Elegir el archivo**: del release, el asset `*windows-x64*.zip` primero, luego `.msi`. Un `.exe` instalador solo se abre (nunca en silencio). Se muestran nombre, tamaño y SHA-256; si el archivo está firmado se muestra el firmante (Authenticode).
+2. **Descargar y revisar** a `plugin_config/schnusky-plugin-manager/staging/<módulo>/`. Zip: rechazar rutas con `..` o absolutas; ubicar la DLL `<módulo>.dll` y `data/` aunque vengan en `bin/64bit`, en `<módulo>/` o planos.
+3. **Preparar**: dejar en staging la estructura final `<módulo>/<módulo>.dll` + `data/` (formato nuevo).
+4. **Aplicar al cerrar OBS**: una DLL cargada no se puede reemplazar. Al evento `OBS_FRONTEND_EVENT_EXIT` se lanza `schnusky-pm-apply.exe` (incluido en el plugin), que espera a que termine el proceso de OBS y entonces:
+   - respalda la carpeta actual a `backups/<módulo>/<versión>/` (se guardan las 2 últimas);
+   - copia la nueva;
+   - si algo falla, restaura el respaldo;
+   - escribe un resultado que el plugin muestra en el siguiente arranque, sin ventana emergente: un punto en el menú y el detalle en el diálogo.
+   - Pide UAC solo si la carpeta destino no es escribible (pasa: `jjanamorphic-lens` y `k2i-voicebox` lo pidieron).
+5. **MSI**: se ejecuta con `msiexec /i … /passive` desde el aplicador, también con OBS cerrado; si existe una instalación vieja con desinstalador (Inno, `unins*.exe`) se respalda y se desinstala antes, como se hizo a mano con Background Removal.
+6. **Volver atrás**: botón por plugin que restaura el último respaldo (también al cerrar OBS).
+
+## 10. Configuración y datos
+
+Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
+
+- `settings.json`: chequeo diario sí/no, token de GitHub, canal por plugin, plugins ignorados.
+- `sources.json`: mapeo módulo → fuente.
+- `cache.json`: respuestas de GitHub/catálogo con ETag y fecha.
+- `staging\`, `backups\`, `apply-result.json`.
+
+## 11. Seguridad
+
+- Solo HTTPS. Sin ejecutar nada descargado salvo `.msi`/`.exe` con confirmación explícita.
+- Se muestra el firmante si lo hay; si un plugin estaba firmado y la versión nueva no, se avisa.
+- Verificación opcional de atestación de GitHub (`attestation.json`) cuando el release la trae (Background Removal, Live Background Removal Lite).
+- No se envía nada del usuario: solo GETs públicos a GitHub y al catálogo.
+
+## 12. Hitos
+
+1. **H1 – Inventario y salud** (solo lectura): tabla, origen, versión instalada (sección 6), pestaña Salud. Sin red.
+2. **H2 – Chequeo de versiones**: GitHub + catálogo, canales, caché/ETag.
+3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI.
+4. **H4 – Arreglos de salud**: mover legado, quitar duplicados y restos, con respaldo.
+
+Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
+
+## 13. Trabajo previo en nuestros repos
+
+Agregar `data/manifest.json` a los 18 repos, **generado por CMake desde `buildspec.json`** para que la versión nunca quede desfasada (`configure_file` de `data/manifest.json.in`). Con eso aparecen con nombre y versión en el administrador de OBS y este plugin los resuelve sin mapeo.
+
+## 14. Decisiones (2026-12-16, aprobadas por el usuario)
+
+1. Nombre: **Schnusky Plugin Manager**, módulo `schnusky-plugin-manager`.
+2. Chequeo diario en segundo plano **activado por defecto** (2 min después de cargar, hilo propio); se puede apagar.
+3. Si la versión instalada es beta, se siguen las betas de ese plugin.
+4. Plugins de terceros en formato legado: **solo avisar**, no moverlos (su instalador los volvería a poner en `bin\64bit`).
+5. Repo público desde el principio, como los demás Schnusky.
+
+Sección 13 hecha el mismo día: `cmake/manifest.json.in` + `configure_file`/`target_add_resource` en los 18 repos.
