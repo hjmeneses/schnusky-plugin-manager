@@ -282,9 +282,14 @@ QString sha256Of(const QString &path)
 
 } // namespace
 
-int scoreAsset(const QString &name, int major)
+int scoreAsset(const QString &name, int major, const QString &module, const QString &repo)
 {
-	const QString n = name.toLower();
+	// El nombre del plugin no cuenta para las palabras de abajo: obs-main-view-source no es "source"
+	QString n = name.toLower();
+	for (const QString &own : {module.toLower(), repo.section(QLatin1Char('/'), 1).toLower()}) {
+		if (!own.isEmpty())
+			n.replace(own, QStringLiteral("plugin"));
+	}
 	if (!n.endsWith(QStringLiteral(".zip")) && !n.endsWith(QStringLiteral(".7z")))
 		return -1;
 	for (const char *bad : {"source", "debug", "dbgsym", "symbols", "macos", "osx", "linux", "ubuntu", "arm64",
@@ -392,7 +397,7 @@ bool UpdateService::resolve(const UpdateRequest &req)
 				for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
 					const QJsonObject asset = a.toObject();
 					const QString name = asset.value(QStringLiteral("name")).toString();
-					const int s = scoreAsset(name, obsMajor());
+					const int s = scoreAsset(name, obsMajor(), req.module, req.repo);
 					const QString lower = name.toLower();
 					if (lower.endsWith(QStringLiteral(".exe")) ||
 					    lower.endsWith(QStringLiteral(".msi")))
@@ -424,8 +429,11 @@ bool UpdateService::resolve(const UpdateRequest &req)
 				busy_ = false;
 				if (error.isEmpty())
 					emit resolved(module, best);
-				else
+				else {
+					obs_log(LOG_WARNING, "update for %s: %s", module.toUtf8().constData(),
+						error.toUtf8().constData());
 					emit failed(module, error);
+				}
 			},
 			Qt::QueuedConnection);
 	});
@@ -521,6 +529,8 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 						module.toUtf8().constData());
 					emit prepared(module);
 				} else {
+					obs_log(LOG_WARNING, "update for %s failed: %s", module.toUtf8().constData(),
+						error.toUtf8().constData());
 					emit failed(module, error);
 				}
 			},

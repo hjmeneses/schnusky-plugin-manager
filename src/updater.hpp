@@ -115,6 +115,6 @@ private:
 };
 
 // Elige el zip de Windows x64 de un release (expuesto para probarlo aparte)
-int scoreAsset(const QString &name, int obsMajor);
+int scoreAsset(const QString &name, int obsMajor, const QString &module, const QString &repo);
 
 } // namespace spm
