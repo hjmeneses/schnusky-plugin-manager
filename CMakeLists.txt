@@ -43,7 +43,12 @@ if(ENABLE_QT)
   endif()
 endif()
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp)
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/inventory.cpp src/manager-dialog.cpp)
+
+if(WIN32)
+  # VERSIONINFO de las DLL (versión instalada, SPEC.md sección 6)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE version)
+endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
