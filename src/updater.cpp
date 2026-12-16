@@ -315,6 +315,11 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 		// El que cubre esta versión de OBS gana; si ninguno, el más nuevo de los anteriores (obs32 antes que obs28)
 		score += major <= to ? 300 : -200 + to;
 	}
+	// "legacy" (formato viejo de carpetas) y "portable" (para OBS portátil) sirven, pero solo si no hay otro
+	if (n.contains(QStringLiteral("legacy")))
+		score -= 150;
+	if (n.contains(QStringLiteral("portable")))
+		score -= 50;
 	return score;
 }
 

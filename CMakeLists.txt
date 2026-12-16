@@ -68,10 +68,13 @@ target_add_resource(${CMAKE_PROJECT_NAME} "${CMAKE_CURRENT_BINARY_DIR}/manifest.
 
 if(WIN32)
   # Aplica las actualizaciones con OBS cerrado (SPEC.md, sección 9.4); sin Qt
-  add_executable(schnusky-pm-apply WIN32 src/apply/apply-main.cpp)
+  add_executable(schnusky-pm-apply WIN32 src/apply/apply-main.cpp src/apply/apply.manifest)
   target_compile_features(schnusky-pm-apply PRIVATE cxx_std_17)
-  target_compile_definitions(schnusky-pm-apply PRIVATE UNICODE _UNICODE)
-  target_link_libraries(schnusky-pm-apply PRIVATE shell32)
+  target_compile_definitions(schnusky-pm-apply PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+  target_link_libraries(
+    schnusky-pm-apply
+    PRIVATE shell32 ole32 user32 gdi32 advapi32
+  )
   add_dependencies(${CMAKE_PROJECT_NAME} schnusky-pm-apply)
   install(TARGETS schnusky-pm-apply RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}")
 endif()
