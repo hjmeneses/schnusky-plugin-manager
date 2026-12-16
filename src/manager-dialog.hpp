@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QDialog>
 
 class QCheckBox;
+class QFrame;
 class QLabel;
 class QPushButton;
 class QTabWidget;
@@ -61,6 +62,8 @@ private:
 	spm::Inventory inventory_;
 	QVector<spm::ApplyResult> applied_; // lo que hizo el aplicador al cerrar OBS la última vez
 	QLabel *summary_ = nullptr;
+	QFrame *banner_ = nullptr;
+	QLabel *bannerText_ = nullptr;
 	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;

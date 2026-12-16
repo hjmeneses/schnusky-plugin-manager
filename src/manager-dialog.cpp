@@ -33,6 +33,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -56,6 +57,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -156,6 +158,7 @@ QTableWidget *makeTable(const QStringList &headers, QWidget *parent)
 	table->setWordWrap(false);
 	table->verticalHeader()->hide();
 	table->horizontalHeader()->setStretchLastSection(true);
+	table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 	table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
 	return table;
 }
@@ -272,7 +275,7 @@ QIcon eyeIcon(const QPalette &palette)
 }
 
 // Flecha hacia arriba con el color de acento del tema (la estándar es oscura y no se ve en temas oscuros)
-QIcon arrowIcon(const QPalette &palette)
+QIcon arrowIcon(const QPalette &palette, bool onAccent = false)
 {
 	constexpr qreal scale = 2.0;
 	QPixmap pm(int(16 * scale), int(16 * scale));
@@ -280,8 +283,8 @@ QIcon arrowIcon(const QPalette &palette)
 	QPainter p(&pm);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.scale(scale, scale);
-	QColor color = palette.color(QPalette::Highlight);
-	if (color.lightness() < 150)
+	QColor color = palette.color(onAccent ? QPalette::HighlightedText : QPalette::Highlight);
+	if (!onAccent && color.lightness() < 150)
 		color = color.lighter(170);
 	p.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 	QPainterPath arrow;
@@ -307,6 +310,23 @@ QPushButton *cellButton(const QString &text, QWidget *parent)
 	return b;
 }
 
+// La acción principal con el color de acento; el resto de botones siguen el tema
+void accentButton(QPushButton *b)
+{
+	const QPalette pal = b->palette();
+	const QColor bg = pal.color(QPalette::Highlight);
+	const QColor fg = pal.color(QPalette::HighlightedText);
+	b->setStyleSheet(
+		QStringLiteral("QPushButton { background-color: %1; color: %2; border: none; border-radius: 4px;"
+			       " padding: 3px 12px; }"
+			       "QPushButton:hover { background-color: %3; }"
+			       "QPushButton:pressed { background-color: %4; }"
+			       "QPushButton:disabled { background-color: %5; color: %6; }")
+			.arg(bg.name(), fg.name(), bg.lighter(115).name(), bg.darker(115).name(),
+			     pal.color(QPalette::Button).name(), pal.color(QPalette::PlaceholderText).name()));
+	b->setIcon(arrowIcon(pal, true));
+}
+
 // Lo necesario para actualizar un módulo, con lo que ya se sabe del inventario y de la revisión
 bool requestFor(const Inventory &inv, const QString &module, UpdateRequest *req)
 {
@@ -327,7 +347,7 @@ QString link(const QString &url)
 }
 
 // Columnas de la tabla de plugins; lo demás está en los detalles (el ojo)
-enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate };
+enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColMore };
 // Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
 enum ProblemColumn { PColProblem, PColDetail, PColFix };
 
@@ -348,7 +368,32 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	summary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	summary_->setWordWrap(true);
 
-	plugins_ = makeTable({QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update")}, this);
+	// Lo que pasó al cerrar OBS: un aviso que se cierra, no una línea más del resumen
+	banner_ = new QFrame(this);
+	banner_->setObjectName(QStringLiteral("appliedBanner"));
+	auto *bannerLayout = new QHBoxLayout(banner_);
+	bannerLayout->setContentsMargins(10, 6, 6, 6);
+	bannerText_ = new QLabel(banner_);
+	bannerText_->setWordWrap(true);
+	bannerText_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	bannerLayout->addWidget(bannerText_, 1);
+	auto *bannerClose = new QToolButton(banner_);
+	bannerClose->setText(QStringLiteral("✕"));
+	bannerClose->setAutoRaise(true);
+	bannerClose->setToolTip(T("Banner.Close"));
+	connect(bannerClose, &QToolButton::clicked, this, [this] {
+		applied_.clear();
+		banner_->hide();
+	});
+	bannerLayout->addWidget(bannerClose);
+	banner_->hide();
+
+	plugins_ = makeTable(
+		{QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update"), QString()}, this);
+	plugins_->horizontalHeader()->setStretchLastSection(false);
+	for (int col : {int(ColEye), int(ColVersion), int(ColLatest), int(ColUpdate), int(ColMore)})
+		plugins_->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+	plugins_->horizontalHeader()->setSectionResizeMode(ColName, QHeaderView::Stretch);
 	// Filas con aire: caben los botones de actualizar sin apretarse
 	plugins_->verticalHeader()->setDefaultSectionSize(QFontMetrics(plugins_->font()).height() * 2 + 6);
 	plugins_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -445,6 +490,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(summary_);
+	layout->addWidget(banner_);
 	layout->addWidget(tabs_, 1);
 	layout->addLayout(filters);
 	layout->addLayout(bottom);
@@ -453,6 +499,8 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	connect(plugins_, &QTableWidget::cellClicked, this, [this](int row, int column) {
 		if (column == ColEye)
 			showDetails(row);
+		else if (column == ColMore)
+			showMenu(plugins_->visualRect(plugins_->model()->index(row, ColMore)).bottomLeft());
 	});
 	connect(plugins_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) { showDetails(row); });
 	// Salud: doble clic en un plugin abre su carpeta (en un grupo, lo abre o cierra como siempre)
@@ -689,20 +737,39 @@ void ManagerDialog::refresh(bool force)
 		if (p.origin != Origin::Core)
 			++thirdParty;
 	}
-	QString text = T("Summary").arg(inventory_.obsVersion).arg(thirdParty).arg(inventory_.problems.size());
-	text += QLatin1Char('\n');
-	text += inventory_.logPath.isEmpty() ? T("Summary.NoLog") : T("Summary.Log").arg(inventory_.logPath);
+	// Errores: lo que no cargó. Lo demás (formato viejo, Program Files, duplicados…) son avisos
+	int errors = 0;
+	for (const Problem &pr : inventory_.problems)
+		errors += pr.kind == ProblemKind::FailedToLoad;
+	const int warnings = int(inventory_.problems.size()) - errors;
+
+	QString text = T("Summary").arg(inventory_.obsVersion).arg(thirdParty);
+	if (errors > 0)
+		text += QStringLiteral(" · ") + T("Summary.Errors").arg(errors);
+	summary_->setText(text);
+	summary_->setToolTip(inventory_.logPath.isEmpty() ? T("Summary.NoLog")
+							  : T("Summary.Log").arg(inventory_.logPath));
 
 	fillPlugins();
 	fillProblems();
-	tabs_->setTabText(1, T("Tab.HealthCount").arg(inventory_.problems.size()));
+	QString health = T("Tab.Health");
+	if (errors > 0 && warnings > 0)
+		health = T("Tab.HealthBoth").arg(errors).arg(warnings);
+	else if (errors > 0)
+		health = T("Tab.HealthErrors").arg(errors);
+	else if (warnings > 0)
+		health = T("Tab.HealthWarnings").arg(warnings);
+	tabs_->setTabText(1, health);
 
 	// Primero lo que ya se sabía; la revisión llega después sin bloquear la ventana
 	fillResults();
+	banner_->setVisible(!applied_.isEmpty());
 	if (!applied_.isEmpty()) {
+		bool allOk = true;
 		QStringList parts;
 		for (const ApplyResult &a : applied_) {
 			const QString name = nameOf(a.module);
+			allOk = allOk && a.ok;
 			if (!a.ok)
 				parts << T("Applied.Fail").arg(name, a.version, a.message);
 			else
@@ -710,9 +777,15 @@ void ManagerDialog::refresh(bool force)
 									       : T("Applied.Update"))
 						 .arg(name, a.version);
 		}
-		text += QLatin1Char('\n') + T("Applied.Header") + QLatin1Char(' ') + parts.join(QStringLiteral(" · "));
+		bannerText_->setText(T("Applied.Header") + QLatin1Char(' ') + parts.join(QStringLiteral(" · ")));
+		// Verde si todo salió bien, rojo si algo falló; tenue para no competir con la tabla
+		const QColor tone = allOk ? QColor(46, 160, 90) : QColor(210, 70, 70);
+		banner_->setStyleSheet(QStringLiteral("QFrame#appliedBanner { background-color: rgba(%1, %2, %3, 40);"
+						      " border: 1px solid rgba(%1, %2, %3, 140); border-radius: 6px; }")
+					       .arg(tone.red())
+					       .arg(tone.green())
+					       .arg(tone.blue()));
 	}
-	summary_->setText(text);
 	auto *service = CheckService::instance();
 	service->start(CheckService::itemsFrom(inventory_), force);
 	updateStatus();
@@ -774,10 +847,12 @@ void ManagerDialog::fillPlugins()
 				       sourceText(p.versionSource)));
 		plugins_->setItem(row, ColLatest, item(QString()));
 		plugins_->setItem(row, ColUpdate, item(QString()));
+		auto *more = item(p.origin == Origin::Core ? QString() : QStringLiteral(" ⋯ "), T("Tip.More"));
+		more->setTextAlignment(Qt::AlignCenter);
+		plugins_->setItem(row, ColMore, more);
 		++row;
 	}
 	plugins_->setSortingEnabled(true);
-	plugins_->resizeColumnsToContents();
 }
 
 // Un grupo por tipo de problema, contraído; si el arreglo es el mismo para todos, va una vez en el grupo
@@ -839,7 +914,6 @@ void ManagerDialog::fillProblems()
 void ManagerDialog::fillResults()
 {
 	const auto &results = CheckService::instance()->results();
-	const QIcon up = arrowIcon(plugins_->palette());
 	auto *updates = UpdateService::instance();
 	const QStringList pending = updates->pendingModules();
 
@@ -910,7 +984,7 @@ void ManagerDialog::fillResults()
 				lay->addWidget(cancel);
 			} else {
 				auto *button = cellButton(T("Update.Button").arg(r.latest), cell);
-				button->setIcon(up);
+				accentButton(button);
 				button->setEnabled(!updates->busy() && !bulkRunning_);
 				connect(button, &QPushButton::clicked, this, [this, module] { startUpdate(module); });
 				lay->addWidget(button);
@@ -921,7 +995,6 @@ void ManagerDialog::fillResults()
 		}
 	}
 	plugins_->setSortingEnabled(true);
-	plugins_->resizeColumnsToContents();
 	applyFilter();
 }
 
@@ -941,19 +1014,24 @@ void ManagerDialog::updateStatus(int done, int total)
 		return;
 	}
 
+	// Solo lo instalado: un plugin quitado puede seguir en la caché de resultados
 	int updates = 0, unconfirmed = 0;
-	for (const CheckResult &r : service->results()) {
-		updates += r.status == UpdateStatus::UpdateAvailable;
-		unconfirmed += r.status == UpdateStatus::Unconfirmed;
+	for (const Plugin &p : inventory_.plugins) {
+		const auto st = service->results().value(p.module).status;
+		updates += st == UpdateStatus::UpdateAvailable;
+		unconfirmed += st == UpdateStatus::Unconfirmed;
 	}
 	if (!service->lastCheck().isValid()) {
 		status_->setText(T("Status.Never"));
 		return;
 	}
-	QString text = T("Status.Done")
-			       .arg(QLocale().toString(service->lastCheck().toLocalTime(), QLocale::ShortFormat))
-			       .arg(updates)
-			       .arg(unconfirmed);
+	QString text =
+		T("Status.Checked").arg(QLocale().toString(service->lastCheck().toLocalTime(), QLocale::ShortFormat));
+	text += QStringLiteral(" · ") + (updates == 0   ? T("Status.Updates0")
+					 : updates == 1 ? T("Status.Updates1")
+							: T("Status.UpdatesN").arg(updates));
+	if (unconfirmed > 0)
+		text += QStringLiteral(" · ") + T("Status.Unconfirmed").arg(unconfirmed);
 	if (service->githubRemaining() >= 0)
 		text += QStringLiteral(" · ") + T("Status.GitHub").arg(service->githubRemaining());
 	status_->setText(text);
