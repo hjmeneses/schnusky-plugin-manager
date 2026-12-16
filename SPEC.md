@@ -1,6 +1,6 @@
 # Schnusky Plugin Manager: especificación
 
-Estado: borrador para revisión (2026-12-16). No hay código todavía.
+Estado: aprobada (2026-12-16). Hito 1 programado; ampliada el mismo día con el foro de OBS como fuente, la regla de segunda fuente, exportar/importar y el modo rescate.
 
 ## 1. Problema
 
@@ -52,7 +52,7 @@ Cadena de prioridad; la primera que responde gana y se muestra de dónde salió:
 
 1. `data/manifest.json` → `version` (lo que lee OBS en `libobs/obs-module.c`).
 2. Línea del log actual: la `searchString` del catálogo de StreamUP para ese módulo, o la genérica `[<módulo>] … version X.Y.Z`. **El log se lee una sola vez** y se indexa por módulo.
-3. VERSIONINFO de la DLL, **descartándola si coincide con la versión de OBS** (caso jrDockie 1.5: Windows decía 32.0.1 porque se compiló dentro del árbol de OBS).
+3. VERSIONINFO de la DLL, **descartándola si coincide con la versión de OBS** (caso jrDockie 1.5: Windows decía 32.0.1 porque se compiló dentro del árbol de OBS; se reconoce por ProductName "OBS Studio" o CompanyName "OBS Project"). Si ProductVersion trae `+metadatos` se usa FileVersion: los plugins .NET (xObsBrowserAutoRefresh, xObsAsyncImageSource) dicen `1.0.0+<commit>` cuando el autor no la define, aunque sean la 1.2.
 4. Desconocida. Nunca se adivina.
 
 ## 7. Última versión
@@ -62,8 +62,17 @@ Se resuelve la fuente por módulo, en este orden:
 1. `manifest.json` → `urls.repository` si es GitHub.
 2. Archivo local de mapeo `plugin_config/schnusky-plugin-manager/sources.json` (módulo → repo o URL), editable desde la UI. Se precarga con nuestros 18 repos.
 3. Catálogo de StreamUP (`https://api.streamup.tips/plugins`, JSON público): `version`, `downloads.windows`, `url` del foro. Si `downloads.windows` es de GitHub Releases, se usa ese repo.
+4. Página del recurso en el foro de OBS (`obsproject.com/forum/resources/<slug>.<id>/`), tomada del `url` del catálogo o de `sources.json`. La versión viene en el título: `<h1 class="p-title-value">… <span class="u-muted">2.0</span></h1>`. Una petición por plugin, solo al revisar.
 
 Con un repo de GitHub: `GET /repos/{r}/releases` (sin autenticación, 60 peticiones/hora; se guarda ETag y se responde con 304 para no gastar cupo). Token de GitHub opcional en ajustes.
+
+Revisado el 2026-12-16:
+
+- El foro **no** tiene RSS de recursos (`index.rss` responde "cannot be represented in this format") y su API XenForo pide clave (`no_api_key_in_request`). Por eso se lee el HTML de la página del recurso.
+- El catálogo de StreamUP se queda atrás: dice jrDockie 0.2.7 cuando el foro ya está en 2.0. Por eso el foro también corrige al catálogo, no solo cubre lo que falta en él.
+- Cobertura con la instalación del usuario (141 módulos: 27 del núcleo, 18 nuestros, ~95 de terceros): 74 de terceros están en el catálogo, 21 no (Halsu AlphaTools/LensEffects, LiveVisionKit, ShaderFilter Plus, obs-auto-subtitle, urmuted, window-dock…). Esos van a `sources.json` una vez, a mano o desde la UI.
+
+**Regla de segunda fuente:** "actualización disponible" solo se muestra si la versión instalada se conoce por manifest, log o VERSIONINFO creíble, y la última sale de GitHub Releases o del foro, o del catálogo confirmado por una de esas dos. Si el catálogo dice otra cosa que no se puede confirmar, el estado es "por confirmar", no "actualización disponible". Caso de prueba: xObsBrowserAutoRefresh parecía 1.0.0 contra 1.2 del catálogo, pero el log y FileVersion decían 1.2 (falso positivo).
 
 Canal: si la versión instalada es prerelease (p. ej. `2.0.0-beta.2`), se sigue el canal beta de ese plugin; si no, solo estables. Se puede cambiar por plugin.
 
@@ -95,6 +104,14 @@ Comparación de versiones: semver con prerelease; formatos de 1 a 4 números com
    - Pide UAC solo si la carpeta destino no es escribible (pasa: `jjanamorphic-lens` y `k2i-voicebox` lo pidieron).
 5. **MSI**: se ejecuta con `msiexec /i … /passive` desde el aplicador, también con OBS cerrado; si existe una instalación vieja con desinstalador (Inno, `unins*.exe`) se respalda y se desinstala antes, como se hizo a mano con Background Removal.
 6. **Volver atrás**: botón por plugin que restaura el último respaldo (también al cerrar OBS).
+7. **Lista de archivos**: al instalar se guarda qué archivos puso cada plugin (`installed.json`), para desinstalar limpio y no dejar DLL huérfanas en `obs-plugins\64bit`.
+8. **Modo rescate**: `schnusky-pm-apply.exe` también se puede abrir solo, con OBS cerrado, para cuando OBS no arranca por un plugin. Muestra los plugins instalados con sus respaldos y permite restaurar el último respaldo o apartar un plugin (moverlo a `backups\disabled\`) sin abrir OBS. No usa red.
+
+## 9b. Exportar e importar
+
+- **Exportar**: `plugins.json` con cada plugin que no es del núcleo: módulo, nombre, versión instalada y de dónde salió, fuente (repo de GitHub, página del foro o URL de `sources.json`) y canal. Sirve como respaldo de la lista y para pasar a otra máquina u OBS limpio.
+- **Importar**: lee `plugins.json`, compara con lo instalado y ofrece instalar lo que falta con el mismo mecanismo de la sección 9 (staging y aplicar al cerrar OBS). Por defecto instala la última versión; opcionalmente la versión exportada, si su release todavía existe.
+- Los plugins sin fuente conocida se exportan igual y se marcan "instalar a mano".
 
 ## 10. Configuración y datos
 
@@ -115,9 +132,9 @@ Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
 ## 12. Hitos
 
 1. **H1 – Inventario y salud** (solo lectura): tabla, origen, versión instalada (sección 6), pestaña Salud. Sin red.
-2. **H2 – Chequeo de versiones**: GitHub + catálogo, canales, caché/ETag.
-3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI.
-4. **H4 – Arreglos de salud**: mover legado, quitar duplicados y restos, con respaldo.
+2. **H2 – Chequeo de versiones**: GitHub + catálogo + foro, regla de segunda fuente, canales, caché/ETag, `sources.json` editable, exportar `plugins.json`.
+3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI, lista de archivos, modo rescate, importar `plugins.json`.
+4. **H4 – Arreglos de salud**: mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
 
 Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
 
@@ -132,5 +149,10 @@ Agregar `data/manifest.json` a los 18 repos, **generado por CMake desde `buildsp
 3. Si la versión instalada es beta, se siguen las betas de ese plugin.
 4. Plugins de terceros en formato legado: **solo avisar**, no moverlos (su instalador los volvería a poner en `bin\64bit`).
 5. Repo público desde el principio, como los demás Schnusky.
+
+6. El foro de OBS es fuente de versiones (sección 7.4) y corrige al catálogo de StreamUP.
+7. "Actualización disponible" requiere segunda fuente (sección 7).
+8. Exportar/importar la lista de plugins (sección 9b) y modo rescate en el aplicador (sección 9.8).
+9. Descartado de la plática con ChatGPT: CLI propia, SQLite, tienda o descubrimiento de plugins nuevos en la v1, y app independiente en lugar de plugin (el modo rescate cubre el caso de OBS que no arranca).
 
 Sección 13 hecha el mismo día: `cmake/manifest.json.in` + `configure_file`/`target_add_resource` en los 18 repos.
