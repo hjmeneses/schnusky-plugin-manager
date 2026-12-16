@@ -39,7 +39,11 @@ public:
 	// Vuelve a leer el inventario y revisa versiones; force ignora la caché de 24 h
 	void refresh(bool force = false);
 
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override;
+
 private:
+	void setHover(int row, int column);
 	void fillPlugins();
 	void fillProblems();
 	void fillResults();
@@ -62,6 +66,8 @@ private:
 	spm::Inventory inventory_;
 	QVector<spm::ApplyResult> applied_; // lo que hizo el aplicador al cerrar OBS la última vez
 	QLabel *summary_ = nullptr;
+	int hoverRow_ = -1; // celda de ⓘ o ⋯ bajo el ratón
+	int hoverCol_ = -1;
 	QFrame *banner_ = nullptr;
 	QLabel *bannerText_ = nullptr;
 	QLabel *status_ = nullptr;

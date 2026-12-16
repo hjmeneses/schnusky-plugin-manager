@@ -28,6 +28,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -251,8 +252,21 @@ bool validSource(const QString &text)
 	       text.startsWith(QStringLiteral("https://obsproject.com/forum/resources/"), Qt::CaseInsensitive);
 }
 
-// Ojo para "ver detalles", dibujado con el color de texto del tema para que se vea en claro y en oscuro
-QIcon eyeIcon(const QPalette &palette)
+// Colores de los iconos de la fila: tenue en reposo, acento al pasar el ratón
+QColor dimColor(const QPalette &palette)
+{
+	QColor c = palette.color(QPalette::Text);
+	c.setAlpha(120);
+	return c;
+}
+
+QColor accentColor(const QPalette &palette)
+{
+	QColor c = palette.color(QPalette::Highlight);
+	return c.lightness() < 150 ? c.lighter(170) : c;
+}
+
+QPixmap drawGlyph(const QColor &color, bool ban)
 {
 	constexpr qreal scale = 2.0; // nítido en pantallas con escala
 	QPixmap pm(int(16 * scale), int(16 * scale));
@@ -260,20 +274,35 @@ QIcon eyeIcon(const QPalette &palette)
 	QPainter p(&pm);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.scale(scale, scale);
-	const QColor color = palette.color(QPalette::Text);
 	p.setPen(QPen(color, 1.3));
-	QPainterPath outline;
-	outline.moveTo(1.5, 8);
-	outline.quadTo(8, 1.5, 14.5, 8);
-	outline.quadTo(8, 14.5, 1.5, 8);
-	p.drawPath(outline);
-	p.setBrush(color);
-	p.drawEllipse(QPointF(8, 8), 2.4, 2.4);
+	p.drawEllipse(QPointF(8, 8), 6.2, 6.2);
+	if (ban) {
+		p.drawLine(QPointF(3.6, 12.4), QPointF(12.4, 3.6));
+	} else {
+		p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap));
+		p.drawLine(QPointF(8, 7.3), QPointF(8, 11.3));
+		p.setPen(Qt::NoPen);
+		p.setBrush(color);
+		p.drawEllipse(QPointF(8, 4.9), 1.0, 1.0);
+	}
 	p.end();
 	pm.setDevicePixelRatio(scale);
-	return QIcon(pm);
+	return pm;
 }
 
+// ⓘ de contorno para "detalles"; en la fila seleccionada, con el color del texto seleccionado
+QIcon infoIcon(const QPalette &palette, bool lit)
+{
+	QIcon icon(drawGlyph(lit ? accentColor(palette) : dimColor(palette), false));
+	icon.addPixmap(drawGlyph(palette.color(QPalette::HighlightedText), false), QIcon::Selected);
+	return icon;
+}
+
+// ⊘ gris: plugin apagado o que no cargó por decisión de OBS (no un error)
+QIcon offIcon(const QPalette &palette)
+{
+	return QIcon(drawGlyph(palette.color(QPalette::PlaceholderText), true));
+}
 // Flecha hacia arriba con el color de acento del tema (la estándar es oscura y no se ve en temas oscuros)
 QIcon arrowIcon(const QPalette &palette, bool onAccent = false)
 {
@@ -397,6 +426,9 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	// Filas con aire: caben los botones de actualizar sin apretarse
 	plugins_->verticalHeader()->setDefaultSectionSize(QFontMetrics(plugins_->font()).height() * 2 + 6);
 	plugins_->setContextMenuPolicy(Qt::CustomContextMenu);
+	plugins_->setMouseTracking(true);
+	plugins_->viewport()->installEventFilter(this);
+	connect(plugins_, &QTableWidget::cellEntered, this, [this](int row, int column) { setHover(row, column); });
 	connect(plugins_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) { showMenu(p); });
 
 	problems_ = new QTreeWidget(this);
@@ -791,6 +823,37 @@ void ManagerDialog::refresh(bool force)
 	updateStatus();
 }
 
+// ⓘ y ⋯ en tenue; el que está bajo el ratón, con el acento
+void ManagerDialog::setHover(int row, int column)
+{
+	if (column != ColEye && column != ColMore)
+		row = column = -1;
+	if (row == hoverRow_ && column == hoverCol_)
+		return;
+	const QPalette pal = plugins_->palette();
+	auto paint = [&](int r, int col, bool lit) {
+		auto *it = (r >= 0 && col >= 0) ? plugins_->item(r, col) : nullptr;
+		if (!it)
+			return;
+		if (col == ColEye)
+			it->setIcon(infoIcon(pal, lit));
+		else
+			it->setForeground(QBrush(lit ? accentColor(pal) : dimColor(pal)));
+	};
+	paint(hoverRow_, hoverCol_, false);
+	hoverRow_ = row;
+	hoverCol_ = column;
+	paint(row, column, true);
+	plugins_->viewport()->setCursor(row >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+}
+
+bool ManagerDialog::eventFilter(QObject *obj, QEvent *event)
+{
+	if (obj == plugins_->viewport() && event->type() == QEvent::Leave)
+		setHover(-1, -1);
+	return QDialog::eventFilter(obj, event);
+}
+
 const Plugin *ManagerDialog::pluginAt(int row) const
 {
 	const auto *it = plugins_->item(row, ColName);
@@ -810,16 +873,19 @@ void ManagerDialog::fillPlugins()
 	}
 	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
 	const QIcon critical = style()->standardIcon(QStyle::SP_MessageBoxCritical);
-	const QIcon info = style()->standardIcon(QStyle::SP_MessageBoxInformation);
-	const QIcon eye = eyeIcon(plugins_->palette());
+	const QIcon off = offIcon(plugins_->palette());
+	const QIcon details = infoIcon(plugins_->palette(), false);
+	const QBrush dimText(dimColor(plugins_->palette()));
+	hoverRow_ = -1;
+	hoverCol_ = -1;
 
 	plugins_->setSortingEnabled(false);
 	plugins_->setRowCount(0);
 	plugins_->setRowCount(int(inventory_.plugins.size()));
 	int row = 0;
 	for (const Plugin &p : inventory_.plugins) {
-		auto *details = item(QString(), T("Tip.Details"));
-		details->setIcon(eye);
+		auto *info = item(QString(), T("Tip.Details"));
+		info->setIcon(details);
 
 		// Sin columna de estado: el nombre lleva un icono solo si algo no está bien, y el porqué al pasar el ratón
 		QStringList tip{p.module};
@@ -838,9 +904,12 @@ void ManagerDialog::fillPlugins()
 		else if (!issues.isEmpty())
 			name->setIcon(warning);
 		else if (p.state != LoadState::Loaded)
-			name->setIcon(info);
+			name->setIcon(off);
+		// Apagado: el nombre en gris, para que se lea como "no activo" sin tooltip
+		if (p.state == LoadState::Disabled || p.state == LoadState::NotLoaded)
+			name->setForeground(QBrush(plugins_->palette().color(QPalette::PlaceholderText)));
 
-		plugins_->setItem(row, ColEye, details);
+		plugins_->setItem(row, ColEye, info);
 		plugins_->setItem(row, ColName, name);
 		plugins_->setItem(row, ColVersion,
 				  item(p.version.isEmpty() ? T("Version.Unknown") : p.version,
@@ -849,6 +918,7 @@ void ManagerDialog::fillPlugins()
 		plugins_->setItem(row, ColUpdate, item(QString()));
 		auto *more = item(p.origin == Origin::Core ? QString() : QStringLiteral(" ⋯ "), T("Tip.More"));
 		more->setTextAlignment(Qt::AlignCenter);
+		more->setForeground(dimText);
 		plugins_->setItem(row, ColMore, more);
 		++row;
 	}
@@ -1061,7 +1131,7 @@ void ManagerDialog::showMenu(const QPoint &pos)
 	const CheckResult r = CheckService::instance()->results().value(module);
 
 	QMenu menu(this);
-	connect(menu.addAction(eyeIcon(menu.palette()), T("Menu.Details")), &QAction::triggered, this,
+	connect(menu.addAction(infoIcon(menu.palette(), false), T("Menu.Details")), &QAction::triggered, this,
 		[this, row] { showDetails(row); });
 	const QString page = pageFor(r);
 	QAction *openPage = menu.addAction(T("Menu.OpenPage"));
