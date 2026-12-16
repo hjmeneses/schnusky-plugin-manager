@@ -259,6 +259,54 @@ bool safeEntry(const QString &entry)
 	return true;
 }
 
+// "jrdockie_v2p0.zip" -> 2.0, "obs-composite-blur-1.6.1-OBS33-windows.zip" -> 1.6.1 (el foro no da la versión)
+QString versionFromName(const QString &name)
+{
+	static const QRegularExpression re(QStringLiteral("(?:^|[^a-z0-9])v?(\\d+(?:[.p_]\\d+)+)"),
+					   QRegularExpression::CaseInsensitiveOption);
+	QString v = re.match(QFileInfo(name).completeBaseName()).captured(1);
+	v.replace(QLatin1Char('p'), QLatin1Char('.')).replace(QLatin1Char('P'), QLatin1Char('.'));
+	return v.replace(QLatin1Char('_'), QLatin1Char('.'));
+}
+
+// Sin manifest.json, OBS 33 muestra el plugin sin nombre ni versión (SPEC.md, sección 6.1). Si el zip no trae
+// uno, se hace con el que tenía instalado (autores, URLs, id) y la versión nueva; si no había, uno mínimo
+void writeManifest(const UpdateRequest &req, const QString &ready, const QString &version)
+{
+	const QString path = QDir(ready).filePath(QStringLiteral("data/manifest.json"));
+	if (QFileInfo::exists(path))
+		return;
+	QJsonObject m;
+	QFile old(QDir(req.dataPath).filePath(QStringLiteral("manifest.json")));
+	if (!req.dataPath.isEmpty() && old.open(QIODevice::ReadOnly))
+		m = QJsonDocument::fromJson(old.readAll()).object();
+	if (!m.contains(QStringLiteral("display_name")))
+		m.insert(QStringLiteral("display_name"), req.displayName.isEmpty() ? req.module : req.displayName);
+	if (!m.contains(QStringLiteral("name")))
+		m.insert(QStringLiteral("name"), req.module);
+	if (!m.contains(QStringLiteral("id")))
+		m.insert(QStringLiteral("id"),
+			 req.repo.isEmpty()
+				 ? req.module
+				 : QStringLiteral("com.github.") +
+					   QString(req.repo).replace(QLatin1Char('/'), QLatin1Char('.')).toLower());
+	if (!m.contains(QStringLiteral("urls"))) {
+		QJsonObject urls;
+		if (!req.repo.isEmpty())
+			urls.insert(QStringLiteral("repository"), QStringLiteral("https://github.com/") + req.repo);
+		if (!req.forumUrl.isEmpty())
+			urls.insert(QStringLiteral("website"), req.forumUrl);
+		if (!urls.isEmpty())
+			m.insert(QStringLiteral("urls"), urls);
+	}
+	if (!version.isEmpty())
+		m.insert(QStringLiteral("version"), version);
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	QSaveFile out(path);
+	if (out.open(QIODevice::WriteOnly) && out.write(QJsonDocument(m).toJson(QJsonDocument::Indented)) >= 0)
+		out.commit();
+}
+
 // Deja el contenido del zip como <módulo>/<módulo>.dll + data/, venga como venga (SPEC.md, sección 9.3)
 bool normalize(const QString &extracted, const QString &module, const QString &ready, QString *error)
 {
@@ -687,7 +735,11 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 		if (error.isEmpty()) {
 			const bool msi = kind == QStringLiteral("msi");
-			const QString version = req.version.isEmpty() ? asset.version : req.version;
+			const QString version = !req.version.isEmpty()     ? req.version
+						: !asset.version.isEmpty() ? asset.version
+									   : versionFromName(assetName);
+			if (!msi)
+				writeManifest(req, ready, version);
 			QList<QPair<QString, QString>> job{
 				{QStringLiteral("type"), msi ? QStringLiteral("msi") : QStringLiteral("update")},
 				{QStringLiteral("module"), req.module},

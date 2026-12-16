@@ -56,6 +56,15 @@ struct Cache {
 	QHash<QString, Entry> byUrl;
 	QJsonObject results; // módulo -> resultado (CheckResult::toJson)
 	QDateTime lastCheck;
+	// Cupo de GitHub de la última consulta real: una revisión que sale toda de la caché no lo sabe
+	int githubRemaining = -1;
+	QDateTime githubReset;
+
+	// El cupo guardado, si todavía vale (-1 si ya se reinició o no se sabe)
+	int githubRemainingNow() const
+	{
+		return githubReset.isValid() && githubReset > QDateTime::currentDateTimeUtc() ? githubRemaining : -1;
+	}
 
 	static Cache load();
 	void save() const;

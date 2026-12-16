@@ -53,6 +53,8 @@ size_t onHeader(char *data, size_t size, size_t count, void *user)
 			resp->etag = QString::fromLatin1(value);
 		else if (name == "x-ratelimit-remaining")
 			resp->rateRemaining = value.toInt();
+		else if (name == "x-ratelimit-reset")
+			resp->rateReset = value.toLongLong();
 	}
 	return n;
 }

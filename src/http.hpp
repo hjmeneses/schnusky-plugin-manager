@@ -33,6 +33,7 @@ struct HttpResponse {
 	QByteArray body;
 	QString etag;
 	int rateRemaining = -1; // x-ratelimit-remaining de GitHub, -1 si no vino
+	qint64 rateReset = 0;   // x-ratelimit-reset: segundos Unix en que vuelve el cupo
 	QString error;
 };
 

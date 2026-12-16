@@ -26,6 +26,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QTimeZone>
 
 #include <chrono>
 
@@ -252,8 +253,12 @@ public:
 			headers.emplaceBack("If-None-Match", cached->etag.toUtf8());
 
 		const HttpResponse r = httpGet(url, headers, &cancel_);
-		if (github && r.rateRemaining >= 0)
+		if (github && r.rateRemaining >= 0) {
 			githubRemaining_ = r.rateRemaining;
+			cache_.githubRemaining = r.rateRemaining;
+			if (r.rateReset > 0)
+				cache_.githubReset = QDateTime::fromSecsSinceEpoch(r.rateReset, QTimeZone::UTC);
+		}
 
 		if (r.status == 304 && haveCached) {
 			Cache::Entry e = *cached;
@@ -305,7 +310,7 @@ private:
 	const Settings &settings_;
 	bool force_;
 	const std::atomic_bool &cancel_;
-	int githubRemaining_ = -1;
+	int githubRemaining_ = cache_.githubRemainingNow(); // lo de la revisión anterior, mientras valga
 	int forumRequests_ = 0;
 };
 
@@ -504,7 +509,7 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 
 	if (!cancel)
 		cache.lastCheck = QDateTime::currentDateTimeUtc();
-	out.githubRemaining = fetcher.githubRemaining();
+	out.githubRemaining = cache.githubRemainingNow();
 	out.cache = cache;
 	return out;
 }
@@ -528,6 +533,7 @@ CheckService::CheckService()
 	for (auto it = cache.results.constBegin(); it != cache.results.constEnd(); ++it)
 		results_.insert(it.key(), CheckResult::fromJson(it.value().toObject()));
 	lastCheck_ = cache.lastCheck;
+	githubRemaining_ = cache.githubRemainingNow();
 }
 
 CheckService::~CheckService()
@@ -594,7 +600,7 @@ bool CheckService::start(const QVector<CheckItem> &items, bool force)
 					out.cache.results = saved;
 					out.cache.save();
 					obs_log(LOG_INFO,
-						"check finished: %d plugins, %d updates, GitHub requests left %d",
+						"check finished: %d plugins, %d updates, GitHub requests left %d (-1: unknown, nothing asked)",
 						int(results_.size()), updateCount(), githubRemaining_);
 				}
 				emit finished();

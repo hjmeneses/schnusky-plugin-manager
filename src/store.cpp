@@ -135,6 +135,8 @@ Cache Cache::load()
 	}
 	c.results = obj.value(QStringLiteral("results")).toObject();
 	c.lastCheck = QDateTime::fromString(obj.value(QStringLiteral("lastCheck")).toString(), Qt::ISODate);
+	c.githubRemaining = obj.value(QStringLiteral("githubRemaining")).toInt(-1);
+	c.githubReset = QDateTime::fromString(obj.value(QStringLiteral("githubReset")).toString(), Qt::ISODate);
 	return c;
 }
 
@@ -152,6 +154,10 @@ void Cache::save() const
 	obj.insert(QStringLiteral("urls"), urls);
 	obj.insert(QStringLiteral("results"), results);
 	obj.insert(QStringLiteral("lastCheck"), lastCheck.toString(Qt::ISODate));
+	if (githubReset.isValid()) {
+		obj.insert(QStringLiteral("githubRemaining"), githubRemaining);
+		obj.insert(QStringLiteral("githubReset"), githubReset.toString(Qt::ISODate));
+	}
 	writeJson("cache.json", obj);
 }
 
