@@ -26,7 +26,6 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
-#include <QXmlStreamReader>
 
 #include <chrono>
 
@@ -35,22 +34,13 @@ namespace spm {
 namespace {
 
 const QString kCatalogUrl = QStringLiteral("https://api.streamup.tips/plugins");
-// Subforo de discusión de plugins: señal de actividad, no de versiones (SPEC.md, sección 7)
-const QString kForumRss = QStringLiteral("https://obsproject.com/forum/forums/plugins.35/index.rss");
+// Los 20 plugins del foro actualizados más recientemente, con su versión en el título (SPEC.md, sección 7)
+const QString kForumLatest =
+	QStringLiteral("https://obsproject.com/forum/resources/categories/obs-studio-plugins.6/?order=last_update");
 constexpr qint64 kTtlSeconds = 24 * 60 * 60;
-constexpr qint64 kRssTtlSeconds = 60 * 60;
+constexpr qint64 kLatestTtlSeconds = 60 * 60;
 constexpr int kGithubReserve = 3; // no gastar las últimas peticiones del cupo
 constexpr auto kForumDelay = std::chrono::milliseconds(300);
-
-QString normalize(const QString &s)
-{
-	QString out;
-	for (const QChar c : s) {
-		if (c.isLetterOrNumber())
-			out += c.toLower();
-	}
-	return out;
-}
 
 // "owner/repo" desde "owner/repo", "https://github.com/owner/repo(.git)(/…)"
 QString githubRepo(const QString &text)
@@ -106,41 +96,38 @@ bool parseCatalog(const QByteArray &body, QJsonObject &out)
 	return true;
 }
 
-bool parseRss(const QByteArray &body, QJsonObject &out)
+// Id del recurso en el foro: …/resources/jrdockie-save-and-load-window-and-dock-layouts.1955/ -> "1955"
+QString forumId(const QString &url)
 {
-	QXmlStreamReader xml(body);
-	QJsonArray threads;
-	QString title, date;
-	bool inItem = false;
-	while (!xml.atEnd()) {
-		xml.readNext();
-		if (xml.isStartElement()) {
-			if (xml.name() == QLatin1String("item")) {
-				inItem = true;
-				title.clear();
-				date.clear();
-			} else if (inItem && xml.name() == QLatin1String("title")) {
-				title = xml.readElementText();
-			} else if (inItem && xml.name() == QLatin1String("pubDate")) {
-				date = xml.readElementText();
-			}
-		} else if (xml.isEndElement() && xml.name() == QLatin1String("item")) {
-			inItem = false;
-			const QDateTime when = QDateTime::fromString(date, Qt::RFC2822Date);
-			if (!title.isEmpty() && when.isValid()) {
-				QJsonObject t;
-				t.insert(QStringLiteral("title"), title);
-				t.insert(QStringLiteral("date"), when.toUTC().toString(Qt::ISODate));
-				threads.append(t);
-			}
-		}
-	}
-	if (xml.hasError() && threads.isEmpty())
-		return false;
-	out.insert(QStringLiteral("threads"), threads);
-	return true;
+	static const QRegularExpression re(QStringLiteral("\\.(\\d+)/?$"));
+	const auto m = re.match(url);
+	return m.hasMatch() ? m.captured(1) : QString();
 }
 
+// Lista ordenada por última actualización: id -> versión del título
+bool parseForumLatest(const QByteArray &body, QJsonObject &out)
+{
+	static const QRegularExpression title(QStringLiteral("<div class=\"structItem-title\">(.*?)</div>"),
+					      QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression href(QStringLiteral("href=\"/forum/resources/[^\"/]+\\.(\\d+)/\""));
+	static const QRegularExpression muted(QStringLiteral("<span class=\"u-muted\">([^<]+)</span>"));
+	const QString html = QString::fromUtf8(body);
+	QJsonObject resources;
+	const QStringList parts = html.split(QStringLiteral("<div class=\"structItem structItem--resource"));
+	for (qsizetype i = 1; i < parts.size(); ++i) {
+		const auto t = title.match(parts[i]);
+		if (!t.hasMatch())
+			continue;
+		const auto id = href.match(t.captured(1));
+		const auto v = muted.match(t.captured(1));
+		if (id.hasMatch() && v.hasMatch())
+			resources.insert(id.captured(1), v.captured(1).trimmed());
+	}
+	if (resources.isEmpty())
+		return false;
+	out.insert(QStringLiteral("resources"), resources);
+	return true;
+}
 QJsonObject release(const QString &version, const QString &url)
 {
 	QJsonObject r;
@@ -370,20 +357,13 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 {
 	CheckOutput out;
 	Fetcher fetcher(cache, settings, force, cancel);
-	const QDateTime previousCheck = cache.lastCheck;
 
 	const Fetch catalog = fetcher.get(kCatalogUrl, kTtlSeconds, false, parseCatalog);
 	const QJsonObject catalogModules = catalog.data.value(QStringLiteral("modules")).toObject();
 
-	// Hilos del foro con actividad desde la última revisión: su página se vuelve a leer aunque esté en caché
-	QSet<QString> activeThreads;
-	const Fetch rss = fetcher.get(kForumRss, kRssTtlSeconds, false, parseRss);
-	for (const QJsonValue v : rss.data.value(QStringLiteral("threads")).toArray()) {
-		const QJsonObject t = v.toObject();
-		const QDateTime when = QDateTime::fromString(t.value(QStringLiteral("date")).toString(), Qt::ISODate);
-		if (!previousCheck.isValid() || when > previousCheck)
-			activeThreads.insert(normalize(t.value(QStringLiteral("title")).toString()));
-	}
+	// Lo recién actualizado en el foro sale de una sola página; esos plugins no necesitan abrir la suya
+	const Fetch latest = fetcher.get(kForumLatest, kLatestTtlSeconds, false, parseForumLatest);
+	const QJsonObject forumLatest = latest.data.value(QStringLiteral("resources")).toObject();
 
 	const int total = int(items.size());
 	int done = 0;
@@ -437,11 +417,14 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 
 		Version forumVersion;
 		if (!forum.isEmpty()) {
-			const bool active =
-				activeThreads.contains(normalize(cat.value(QStringLiteral("name")).toString())) ||
-				activeThreads.contains(normalize(item.displayName));
-			const Fetch f = fetcher.get(forum, kTtlSeconds, active, parseForumPage);
-			const QString text = f.data.value(QStringLiteral("version")).toString();
+			Fetch f;
+			QString text = forumLatest.value(forumId(forum)).toString();
+			if (text.isEmpty()) {
+				f = fetcher.get(forum, kTtlSeconds, false, parseForumPage);
+				text = f.data.value(QStringLiteral("version")).toString();
+			} else {
+				f.ok = true;
+			}
 			forumVersion = Version::parse(text);
 			if (forumVersion.valid())
 				found.append({forumVersion, text, forum, LatestSource::Forum});

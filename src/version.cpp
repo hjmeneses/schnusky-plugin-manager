@@ -28,7 +28,11 @@ Version Version::parse(const QString &text)
 	static const QRegularExpression re(
 		QStringLiteral("(?<![\\d.])v?(\\d+(?:\\.\\d+){0,3})(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?"),
 		QRegularExpression::CaseInsensitiveOption);
+	// Una fecha no es una versión: "Multiple RTMP outputs" pone "2020-05-17" en el foro
+	static const QRegularExpression date(QStringLiteral("\\b\\d{4}-\\d{2}-\\d{2}\\b"));
 	Version v;
+	if (date.match(text).hasMatch())
+		return v;
 	const auto m = re.match(text);
 	if (!m.hasMatch())
 		return v;
