@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #pragma once
 
 #include "inventory.hpp"
+#include "updater.hpp"
 
 #include <QDialog>
 
@@ -47,13 +48,18 @@ private:
 	void showDetails(int row);
 	void startUpdate(const QString &module);
 	void startRollback(const QString &module);
+	void startUpdateAll();
+	void continueBulk(const QString &finished, const QString &error);
+	QString nameOf(const QString &module) const;
+	QStringList updatable() const;
+	void updateEmptyState();
 	void exportList();
 	void openSettings();
 	void updateTabControls();
 	const spm::Plugin *pluginAt(int row) const;
 
 	spm::Inventory inventory_;
-	QString appliedSummary_; // lo que hizo el aplicador al cerrar OBS la última vez
+	QVector<spm::ApplyResult> applied_; // lo que hizo el aplicador al cerrar OBS la última vez
 	QLabel *summary_ = nullptr;
 	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;
@@ -63,4 +69,9 @@ private:
 	QCheckBox *onlyUpdates_ = nullptr;
 	QPushButton *expandAll_ = nullptr;
 	QPushButton *checkNow_ = nullptr;
+	QPushButton *updateAll_ = nullptr;
+	QLabel *empty_ = nullptr; // "todo al día" cuando el filtro deja la tabla vacía
+	QStringList bulk_;        // lo que falta de "Actualizar todo"
+	QStringList bulkErrors_;
+	bool bulkRunning_ = false;
 };

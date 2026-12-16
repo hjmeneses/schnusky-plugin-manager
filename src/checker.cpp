@@ -329,6 +329,7 @@ QJsonObject CheckResult::toJson() const
 	o.insert(QStringLiteral("source"), int(source));
 	o.insert(QStringLiteral("channel"), channel);
 	o.insert(QStringLiteral("catalogVersion"), catalogVersion);
+	o.insert(QStringLiteral("catalogName"), catalogName);
 	o.insert(QStringLiteral("repo"), repo);
 	o.insert(QStringLiteral("forumUrl"), forumUrl);
 	o.insert(QStringLiteral("note"), note);
@@ -344,6 +345,7 @@ CheckResult CheckResult::fromJson(const QJsonObject &o)
 	r.source = LatestSource(o.value(QStringLiteral("source")).toInt());
 	r.channel = o.value(QStringLiteral("channel")).toString();
 	r.catalogVersion = o.value(QStringLiteral("catalogVersion")).toString();
+	r.catalogName = o.value(QStringLiteral("catalogName")).toString();
 	r.repo = o.value(QStringLiteral("repo")).toString();
 	r.forumUrl = o.value(QStringLiteral("forumUrl")).toString();
 	r.note = o.value(QStringLiteral("note")).toString();
@@ -409,6 +411,7 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		res.repo = repo;
 		res.forumUrl = forum;
 		res.catalogVersion = cat.value(QStringLiteral("version")).toString();
+		res.catalogName = cat.value(QStringLiteral("name")).toString();
 		const Version catalogVersion = Version::parse(res.catalogVersion);
 
 		QVector<Candidate> found;

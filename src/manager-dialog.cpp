@@ -33,6 +33,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -270,6 +271,55 @@ QIcon eyeIcon(const QPalette &palette)
 	return QIcon(pm);
 }
 
+// Flecha hacia arriba con el color de acento del tema (la estándar es oscura y no se ve en temas oscuros)
+QIcon arrowIcon(const QPalette &palette)
+{
+	constexpr qreal scale = 2.0;
+	QPixmap pm(int(16 * scale), int(16 * scale));
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.scale(scale, scale);
+	QColor color = palette.color(QPalette::Highlight);
+	if (color.lightness() < 150)
+		color = color.lighter(170);
+	p.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	QPainterPath arrow;
+	arrow.moveTo(8, 13.5);
+	arrow.lineTo(8, 3);
+	arrow.moveTo(3.5, 7.5);
+	arrow.lineTo(8, 3);
+	arrow.lineTo(12.5, 7.5);
+	p.drawPath(arrow);
+	p.end();
+	pm.setDevicePixelRatio(scale);
+	return QIcon(pm);
+}
+
+// Botón compacto para dentro de una celda: aire a los lados, alto de la fila
+QPushButton *cellButton(const QString &text, QWidget *parent)
+{
+	auto *b = new QPushButton(text, parent);
+	const QFontMetrics fm(b->font());
+	b->setMinimumWidth(fm.horizontalAdvance(text) + 2 * fm.horizontalAdvance(QStringLiteral("MM")));
+	b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+	b->setCursor(Qt::PointingHandCursor);
+	return b;
+}
+
+// Lo necesario para actualizar un módulo, con lo que ya se sabe del inventario y de la revisión
+bool requestFor(const Inventory &inv, const QString &module, UpdateRequest *req)
+{
+	for (const Plugin &p : inv.plugins) {
+		if (p.module != module)
+			continue;
+		const CheckResult r = CheckService::instance()->results().value(module);
+		*req = {p.module, p.displayName, r.repo, r.latest, p.version, p.binaryPath, p.dataPath, p.origin};
+		return true;
+	}
+	return false;
+}
+
 QString link(const QString &url)
 {
 	const QString e = url.toHtmlEscaped();
@@ -277,7 +327,7 @@ QString link(const QString &url)
 }
 
 // Columnas de la tabla de plugins; lo demás está en los detalles (el ojo)
-enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColState };
+enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate };
 // Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
 enum ProblemColumn { PColProblem, PColDetail, PColFix };
 
@@ -298,9 +348,9 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	summary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	summary_->setWordWrap(true);
 
-	plugins_ = makeTable({QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update"),
-			      T("Col.State")},
-			     this);
+	plugins_ = makeTable({QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update")}, this);
+	// Filas con aire: caben los botones de actualizar sin apretarse
+	plugins_->verticalHeader()->setDefaultSectionSize(QFontMetrics(plugins_->font()).height() * 2 + 6);
 	plugins_->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(plugins_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) { showMenu(p); });
 
@@ -319,7 +369,20 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	});
 
 	tabs_ = new QTabWidget(this);
-	tabs_->addTab(plugins_, T("Tab.Plugins"));
+	// La tabla con un aviso encima para cuando el filtro la deja vacía
+	auto *pluginsPage = new QWidget(this);
+	auto *pluginsGrid = new QGridLayout(pluginsPage);
+	pluginsGrid->setContentsMargins(0, 0, 0, 0);
+	pluginsGrid->addWidget(plugins_, 0, 0);
+	empty_ = new QLabel(pluginsPage);
+	empty_->setAlignment(Qt::AlignCenter);
+	empty_->setAttribute(Qt::WA_TransparentForMouseEvents);
+	QFont emptyFont = empty_->font();
+	emptyFont.setPointSizeF(emptyFont.pointSizeF() * 1.25);
+	empty_->setFont(emptyFont);
+	empty_->hide();
+	pluginsGrid->addWidget(empty_, 0, 0, Qt::AlignCenter);
+	tabs_->addTab(pluginsPage, T("Tab.Plugins"));
 	tabs_->addTab(problems_, T("Tab.Health"));
 	connect(tabs_, &QTabWidget::currentChanged, this, [this] { updateTabControls(); });
 
@@ -331,6 +394,10 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	onlyUpdates_ = new QCheckBox(T("OnlyUpdates"), this);
 	connect(onlyUpdates_, &QCheckBox::toggled, this, [this] { applyFilter(); });
 
+	updateAll_ = new QPushButton(this);
+	updateAll_->setIcon(arrowIcon(palette()));
+	updateAll_->hide();
+	connect(updateAll_, &QPushButton::clicked, this, [this] { startUpdateAll(); });
 	checkNow_ = new QPushButton(T("CheckNow"), this);
 	connect(checkNow_, &QPushButton::clicked, this, [this] { refresh(true); });
 	auto *exportButton = new QPushButton(T("Export"), this);
@@ -372,6 +439,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	bottom->addWidget(settingsButton);
 	bottom->addWidget(exportButton);
 	bottom->addStretch(1);
+	bottom->addWidget(updateAll_);
 	bottom->addWidget(checkNow_);
 	bottom->addWidget(buttons);
 
@@ -411,9 +479,16 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		if (!p)
 			return;
 		const CheckResult r = CheckService::instance()->results().value(module);
+		UpdateRequest req;
+		requestFor(inventory_, module, &req);
+		if (bulkRunning_) {
+			if (!UpdateService::instance()->prepare(req, asset))
+				continueBulk(module, T("Update.Busy"));
+			return;
+		}
 		QString info =
 			T("Update.Confirm.Text")
-				.arg(p->displayName, p->version.isEmpty() ? T("Version.Unknown") : p->version, r.latest)
+				.arg(nameOf(module), p->version.isEmpty() ? T("Version.Unknown") : p->version, r.latest)
 				.arg(asset.name)
 				.arg(QLocale().formattedDataSize(asset.size))
 				.arg(asset.sha256.isEmpty() ? T("Update.Confirm.NoChecksum") : asset.sha256);
@@ -425,34 +500,33 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 			updateStatus();
 			return;
 		}
-		UpdateRequest req{p->module,  p->displayName, r.repo,      r.latest,
-				  p->version, p->binaryPath,  p->dataPath, p->origin};
 		UpdateService::instance()->prepare(req, asset);
-		status_->setText(T("Update.Downloading").arg(p->displayName).arg(0));
+		status_->setText(T("Update.Downloading").arg(nameOf(module)).arg(0));
 	});
 	connect(updates, &UpdateService::progress, this, [this](const QString &module, qint64 done, qint64 total) {
 		const int pct = total > 0 ? int(done * 100 / total) : 0;
-		status_->setText(T("Update.Downloading").arg(module).arg(pct));
+		status_->setText(T("Update.Downloading").arg(nameOf(module)).arg(pct));
 	});
 	connect(updates, &UpdateService::prepared, this, [this](const QString &module) {
 		fillResults();
-		status_->setText(T("Update.Prepared").arg(module));
+		status_->setText(T("Update.Prepared").arg(nameOf(module)));
+		if (bulkRunning_)
+			continueBulk(module, QString());
 	});
 	connect(updates, &UpdateService::failed, this, [this](const QString &module, const QString &message) {
 		fillResults();
 		updateStatus();
-		QMessageBox::warning(this, T("Update.Failed.Title"), T("Update.Failed.Text").arg(module, message));
+		if (bulkRunning_)
+			continueBulk(module, message);
+		else
+			QMessageBox::warning(this, T("Update.Failed.Title"),
+					     T("Update.Failed.Text").arg(nameOf(module), message));
 	});
 
 	// Lo que aplicó el ayudante al cerrar OBS: se muestra en esta ventana y ya no en la siguiente
-	const QVector<ApplyResult> applied = UpdateService::lastResults();
-	if (!applied.isEmpty()) {
-		QStringList lines;
-		for (const ApplyResult &a : applied)
-			lines << (a.ok ? T("Applied.Ok") : T("Applied.Fail")).arg(a.module, a.version, a.message);
-		appliedSummary_ = T("Applied.Header") + QLatin1Char('\n') + lines.join(QLatin1Char('\n'));
+	applied_ = UpdateService::lastResults();
+	if (!applied_.isEmpty())
 		UpdateService::markResultsSeen();
-	}
 
 	refresh();
 	updateTabControls();
@@ -460,24 +534,116 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 
 void ManagerDialog::startUpdate(const QString &module)
 {
+	UpdateRequest req;
+	if (!requestFor(inventory_, module, &req))
+		return;
+	const QString why = UpdateService::cannotUpdate(req);
+	if (!why.isEmpty()) {
+		QMessageBox::information(this, T("Update.Confirm.Title"), why);
+		return;
+	}
+	if (!UpdateService::instance()->resolve(req)) {
+		QMessageBox::information(this, T("Update.Confirm.Title"), T("Update.Busy"));
+		return;
+	}
+	status_->setText(T("Update.Resolving").arg(nameOf(module)));
+	fillResults();
+}
+
+// Lo que "Actualizar todo" puede hacer: con versión nueva confirmada, sin cambio pendiente y con fuente
+QStringList ManagerDialog::updatable() const
+{
+	QStringList out;
+	auto *updates = UpdateService::instance();
+	const QStringList pending = updates->pendingModules();
+	const auto &results = CheckService::instance()->results();
+	for (const Plugin &p : inventory_.plugins) {
+		const auto it = results.constFind(p.module);
+		if (it == results.constEnd() || it->status != UpdateStatus::UpdateAvailable ||
+		    pending.contains(p.module))
+			continue;
+		UpdateRequest req;
+		if (requestFor(inventory_, p.module, &req) && UpdateService::cannotUpdate(req).isEmpty())
+			out << p.module;
+	}
+	return out;
+}
+
+void ManagerDialog::startUpdateAll()
+{
+	const QStringList list = updatable();
+	if (list.isEmpty() || bulkRunning_ || UpdateService::instance()->busy())
+		return;
+	const auto &results = CheckService::instance()->results();
+	QStringList lines;
+	for (const QString &m : list) {
+		UpdateRequest req;
+		requestFor(inventory_, m, &req);
+		lines << T("UpdateAll.Line").arg(nameOf(m), req.installedVersion, results.value(m).latest);
+	}
+	if (QMessageBox::question(this, T("UpdateAll.Title"), T("UpdateAll.Text").arg(lines.join(QLatin1Char('\n'))),
+				  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+		return;
+	bulk_ = list;
+	bulkErrors_.clear();
+	bulkRunning_ = true;
+	continueBulk(QString(), QString());
+}
+
+// Uno tras otro: el servicio prepara de a uno. Los errores se juntan y se muestran al final
+void ManagerDialog::continueBulk(const QString &finished, const QString &error)
+{
+	if (!finished.isEmpty() && !error.isEmpty())
+		bulkErrors_ << T("Update.Failed.Text").arg(nameOf(finished), error);
+	while (!bulk_.isEmpty()) {
+		const QString m = bulk_.takeFirst();
+		UpdateRequest req;
+		if (!requestFor(inventory_, m, &req))
+			continue;
+		if (UpdateService::instance()->resolve(req)) {
+			status_->setText(T("Update.Resolving").arg(nameOf(m)));
+			fillResults();
+			return;
+		}
+		bulkErrors_ << T("Update.Failed.Text").arg(nameOf(m), T("Update.Busy"));
+	}
+	bulkRunning_ = false;
+	fillResults();
+	if (!bulkErrors_.isEmpty())
+		QMessageBox::warning(this, T("Update.Failed.Title"), bulkErrors_.join(QLatin1Char('\n')));
+	else
+		status_->setText(T("UpdateAll.Done"));
+}
+
+// Nombre para mostrar: el del plugin; si solo tiene el id del módulo, el del catálogo
+QString ManagerDialog::nameOf(const QString &module) const
+{
 	for (const Plugin &p : inventory_.plugins) {
 		if (p.module != module)
 			continue;
-		const CheckResult r = CheckService::instance()->results().value(module);
-		const UpdateRequest req{p.module,  p.displayName, r.repo,     r.latest,
-					p.version, p.binaryPath,  p.dataPath, p.origin};
-		const QString why = UpdateService::cannotUpdate(req);
-		if (!why.isEmpty()) {
-			QMessageBox::information(this, T("Update.Confirm.Title"), why);
-			return;
-		}
-		if (!UpdateService::instance()->resolve(req)) {
-			QMessageBox::information(this, T("Update.Confirm.Title"), T("Update.Busy"));
-			return;
-		}
-		status_->setText(T("Update.Resolving").arg(p.displayName));
+		if (p.displayName.compare(p.module, Qt::CaseInsensitive) != 0 && !p.displayName.isEmpty())
+			return p.displayName;
+		const QString catalog = CheckService::instance()->results().value(module).catalogName;
+		return catalog.isEmpty() ? p.module : catalog;
+	}
+	return module;
+}
+
+// La tabla vacía dice por qué, en vez de quedarse en blanco
+void ManagerDialog::updateEmptyState()
+{
+	bool any = false;
+	for (int row = 0; row < plugins_->rowCount() && !any; ++row)
+		any = !plugins_->isRowHidden(row);
+	if (any) {
+		empty_->hide();
 		return;
 	}
+	if (CheckService::instance()->running())
+		empty_->setText(T("Empty.Checking"));
+	else
+		empty_->setText(onlyUpdates_->isChecked() ? T("Empty.AllGood") : T("Empty.Nothing"));
+	empty_->show();
 }
 
 void ManagerDialog::startRollback(const QString &module)
@@ -491,7 +657,7 @@ void ManagerDialog::startRollback(const QString &module)
 			continue;
 		const Backup &b = list.first();
 		if (QMessageBox::question(this, T("Rollback.Title"),
-					  T("Rollback.Text").arg(p.displayName, p.version, b.version),
+					  T("Rollback.Text").arg(nameOf(module), p.version, b.version),
 					  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
 			return;
 		const UpdateRequest req{p.module,  p.displayName, QString(),  b.version,
@@ -500,7 +666,7 @@ void ManagerDialog::startRollback(const QString &module)
 		if (!updates->scheduleRollback(req, b, &error))
 			QMessageBox::warning(this, T("Rollback.Title"), error);
 		fillResults();
-		status_->setText(T("Update.Prepared").arg(p.displayName));
+		status_->setText(T("Update.Prepared").arg(nameOf(module)));
 		return;
 	}
 }
@@ -526,9 +692,6 @@ void ManagerDialog::refresh(bool force)
 	QString text = T("Summary").arg(inventory_.obsVersion).arg(thirdParty).arg(inventory_.problems.size());
 	text += QLatin1Char('\n');
 	text += inventory_.logPath.isEmpty() ? T("Summary.NoLog") : T("Summary.Log").arg(inventory_.logPath);
-	if (!appliedSummary_.isEmpty())
-		text += QLatin1Char('\n') + appliedSummary_;
-	summary_->setText(text);
 
 	fillPlugins();
 	fillProblems();
@@ -536,6 +699,20 @@ void ManagerDialog::refresh(bool force)
 
 	// Primero lo que ya se sabía; la revisión llega después sin bloquear la ventana
 	fillResults();
+	if (!applied_.isEmpty()) {
+		QStringList parts;
+		for (const ApplyResult &a : applied_) {
+			const QString name = nameOf(a.module);
+			if (!a.ok)
+				parts << T("Applied.Fail").arg(name, a.version, a.message);
+			else
+				parts << (a.type == QStringLiteral("rollback") ? T("Applied.Rollback")
+									       : T("Applied.Update"))
+						 .arg(name, a.version);
+		}
+		text += QLatin1Char('\n') + T("Applied.Header") + QLatin1Char(' ') + parts.join(QStringLiteral(" · "));
+	}
+	summary_->setText(text);
 	auto *service = CheckService::instance();
 	service->start(CheckService::itemsFrom(inventory_), force);
 	updateStatus();
@@ -553,12 +730,14 @@ const Plugin *ManagerDialog::pluginAt(int row) const
 void ManagerDialog::fillPlugins()
 {
 	// Módulos con algún problema que no sea solo la falta de manifest
-	QSet<QString> flagged;
+	QHash<QString, QStringList> flagged;
 	for (const Problem &pr : inventory_.problems) {
 		if (pr.kind != ProblemKind::NoManifest)
-			flagged.insert(pr.module.toLower());
+			flagged[pr.module.toLower()] << describe(pr).title;
 	}
 	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
+	const QIcon critical = style()->standardIcon(QStyle::SP_MessageBoxCritical);
+	const QIcon info = style()->standardIcon(QStyle::SP_MessageBoxInformation);
 	const QIcon eye = eyeIcon(plugins_->palette());
 
 	plugins_->setSortingEnabled(false);
@@ -569,12 +748,24 @@ void ManagerDialog::fillPlugins()
 		auto *details = item(QString(), T("Tip.Details"));
 		details->setIcon(eye);
 
-		auto *name = item(p.displayName, p.module);
+		// Sin columna de estado: el nombre lleva un icono solo si algo no está bien, y el porqué al pasar el ratón
+		QStringList tip{p.module};
+		if (p.state != LoadState::Loaded)
+			tip << stateText(p.state) +
+					(p.failReason.isEmpty() ? QString() : QStringLiteral(": ") + p.failReason);
+		const QStringList issues = flagged.value(p.module.toLower());
+		if (!issues.isEmpty())
+			tip << T("Tip.Issues").arg(issues.join(QStringLiteral(", ")));
+		auto *name = item(p.displayName, tip.join(QLatin1Char('\n')));
 		name->setData(RoleBinary, p.binaryPath);
 		name->setData(RoleCore, p.origin == Origin::Core);
 		name->setData(RoleIndex, row);
-		if (flagged.contains(p.module.toLower()))
+		if (p.state == LoadState::Failed)
+			name->setIcon(critical);
+		else if (!issues.isEmpty())
 			name->setIcon(warning);
+		else if (p.state != LoadState::Loaded)
+			name->setIcon(info);
 
 		plugins_->setItem(row, ColEye, details);
 		plugins_->setItem(row, ColName, name);
@@ -583,7 +774,6 @@ void ManagerDialog::fillPlugins()
 				       sourceText(p.versionSource)));
 		plugins_->setItem(row, ColLatest, item(QString()));
 		plugins_->setItem(row, ColUpdate, item(QString()));
-		plugins_->setItem(row, ColState, item(stateText(p.state), p.failReason));
 		++row;
 	}
 	plugins_->setSortingEnabled(true);
@@ -649,8 +839,7 @@ void ManagerDialog::fillProblems()
 void ManagerDialog::fillResults()
 {
 	const auto &results = CheckService::instance()->results();
-	const QIcon up = style()->standardIcon(QStyle::SP_ArrowUp);
-	const QIcon clock = style()->standardIcon(QStyle::SP_BrowserReload);
+	const QIcon up = arrowIcon(plugins_->palette());
 	auto *updates = UpdateService::instance();
 	const QStringList pending = updates->pendingModules();
 
@@ -662,6 +851,8 @@ void ManagerDialog::fillResults()
 		const auto it = results.constFind(p->module);
 		auto *latest = plugins_->item(row, ColLatest);
 		auto *update = plugins_->item(row, ColUpdate);
+		plugins_->item(row, ColName)->setText(nameOf(p->module));
+		plugins_->removeCellWidget(row, ColUpdate);
 		if (it == results.constEnd()) {
 			latest->setText(QString());
 			update->setText(QString());
@@ -689,19 +880,44 @@ void ManagerDialog::fillResults()
 		latest->setToolTip(tip.trimmed());
 		update->setText(updateText(r));
 		update->setToolTip(tip.trimmed());
+		update->setIcon(QIcon());
 
 		const bool hasUpdate = r.status == UpdateStatus::UpdateAvailable;
-		QFont font = update->font();
+		const bool isPending = pending.contains(p->module);
+		QFont font = latest->font();
 		font.setBold(hasUpdate);
-		update->setFont(font);
 		latest->setFont(font);
-		update->setIcon(hasUpdate ? up : QIcon());
-		plugins_->item(row, ColName)->setData(RoleHasUpdate, hasUpdate || r.status == UpdateStatus::Unconfirmed);
+		plugins_->item(row, ColName)
+			->setData(RoleHasUpdate, hasUpdate || isPending || r.status == UpdateStatus::Unconfirmed);
 
-		// Algo preparado para aplicarse al cerrar OBS manda sobre el estado de la revisión
-		if (pending.contains(p->module)) {
-			update->setText(T("Update.Pending").arg(updates->pendingVersion(p->module)));
-			update->setIcon(clock);
+		// La acción en la fila: el botón de actualizar, o lo pendiente con su Cancelar
+		const QString module = p->module;
+		if (isPending || hasUpdate) {
+			auto *cell = new QWidget;
+			auto *lay = new QHBoxLayout(cell);
+			lay->setContentsMargins(4, 2, 4, 2);
+			lay->setSpacing(8);
+			if (isPending) {
+				auto *label =
+					new QLabel(T("Update.Pending").arg(updates->pendingVersion(module)), cell);
+				lay->addWidget(label);
+				auto *cancel = cellButton(T("Update.CancelShort"), cell);
+				connect(cancel, &QPushButton::clicked, this, [this, module] {
+					UpdateService::instance()->cancelPending(module);
+					fillResults();
+					updateStatus();
+				});
+				lay->addWidget(cancel);
+			} else {
+				auto *button = cellButton(T("Update.Button").arg(r.latest), cell);
+				button->setIcon(up);
+				button->setEnabled(!updates->busy() && !bulkRunning_);
+				connect(button, &QPushButton::clicked, this, [this, module] { startUpdate(module); });
+				lay->addWidget(button);
+			}
+			lay->addStretch(1);
+			update->setText(QString());
+			plugins_->setCellWidget(row, ColUpdate, cell);
 		}
 	}
 	plugins_->setSortingEnabled(true);
@@ -713,6 +929,13 @@ void ManagerDialog::updateStatus(int done, int total)
 {
 	auto *service = CheckService::instance();
 	checkNow_->setEnabled(!service->running());
+	updateEmptyState();
+	// "Actualizar todo (N)" solo cuando hay más de uno que se puede actualizar desde aquí
+	const qsizetype n = updatable().size();
+	updateAll_->setVisible(n > 1 && !service->running());
+	updateAll_->setEnabled(!bulkRunning_ && !UpdateService::instance()->busy());
+	updateAll_->setText(T("UpdateAll.Button").arg(n));
+	roomyButton(updateAll_);
 	if (service->running()) {
 		status_->setText(total > 0 ? T("Status.Checking").arg(done).arg(total) : T("Status.Starting"));
 		return;
@@ -746,6 +969,7 @@ void ManagerDialog::applyFilter()
 		const bool hasUpdate = it && it->data(RoleHasUpdate).toBool();
 		plugins_->setRowHidden(row, (isCore && !core) || (onlyUpdates && !hasUpdate));
 	}
+	updateEmptyState();
 }
 
 void ManagerDialog::showMenu(const QPoint &pos)

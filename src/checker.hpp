@@ -54,9 +54,10 @@ struct CheckResult {
 	LatestSource source = LatestSource::None;
 	QString channel; // "stable" o "beta"
 	QString catalogVersion;
-	QString repo;     // owner/repo si se conoce
-	QString forumUrl; // página del recurso si se conoce
-	QString note;     // error o detalle para el tooltip
+	QString catalogName; // nombre legible del catálogo, para módulos sin nombre propio
+	QString repo;        // owner/repo si se conoce
+	QString forumUrl;    // página del recurso si se conoce
+	QString note;        // error o detalle para el tooltip
 
 	QJsonObject toJson() const;
 	static CheckResult fromJson(const QJsonObject &obj);
