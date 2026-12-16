@@ -45,12 +45,15 @@ private:
 	void applyFilter();
 	void showMenu(const QPoint &pos);
 	void showDetails(int row);
+	void startUpdate(const QString &module);
+	void startRollback(const QString &module);
 	void exportList();
 	void openSettings();
 	void updateTabControls();
 	const spm::Plugin *pluginAt(int row) const;
 
 	spm::Inventory inventory_;
+	QString appliedSummary_; // lo que hizo el aplicador al cerrar OBS la última vez
 	QLabel *summary_ = nullptr;
 	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;

@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QString>
 
 #include <atomic>
+#include <functional>
 
 namespace spm {
 
@@ -39,5 +40,10 @@ struct HttpResponse {
 // del chequeo, nunca desde el de la UI. Si cancel pasa a true, la descarga se corta.
 HttpResponse httpGet(const QString &url, const QList<QPair<QByteArray, QByteArray>> &headers,
 		     const std::atomic_bool *cancel);
+
+// Descarga a un archivo, sin tope de tamaño ni de tiempo total (solo se corta si se queda casi sin bajar
+// nada por 30 s). progress(bytes, total) se llama desde el mismo hilo; total es 0 si no se conoce.
+HttpResponse httpDownload(const QString &url, const QString &path, const std::atomic_bool *cancel,
+			  const std::function<void(qint64, qint64)> &progress);
 
 } // namespace spm

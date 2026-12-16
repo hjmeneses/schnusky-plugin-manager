@@ -53,6 +53,7 @@ target_sources(
     src/http.cpp
     src/store.cpp
     src/checker.cpp
+    src/updater.cpp
 )
 
 if(WIN32)
@@ -64,3 +65,13 @@ set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_nam
 
 configure_file(cmake/manifest.json.in manifest.json @ONLY)
 target_add_resource(${CMAKE_PROJECT_NAME} "${CMAKE_CURRENT_BINARY_DIR}/manifest.json")
+
+if(WIN32)
+  # Aplica las actualizaciones con OBS cerrado (SPEC.md, sección 9.4); sin Qt
+  add_executable(schnusky-pm-apply WIN32 src/apply/apply-main.cpp)
+  target_compile_features(schnusky-pm-apply PRIVATE cxx_std_17)
+  target_compile_definitions(schnusky-pm-apply PRIVATE UNICODE _UNICODE)
+  target_link_libraries(schnusky-pm-apply PRIVATE shell32)
+  add_dependencies(${CMAKE_PROJECT_NAME} schnusky-pm-apply)
+  install(TARGETS schnusky-pm-apply RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}")
+endif()

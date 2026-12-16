@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "inventory.hpp"
 #include "manager-dialog.hpp"
 #include "store.hpp"
+#include "updater.hpp"
 
 #include <QAction>
 #include <QDateTime>
@@ -99,9 +100,12 @@ static void on_frontend_event(enum obs_frontend_event event, void *)
 		auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 		QTimer::singleShot(2 * 60 * 1000, main, [] { daily_check(); });
 	} else if (event == OBS_FRONTEND_EVENT_EXIT) {
-		// Que una revisión a medias no retrase el cierre
+		// Que una revisión o descarga a medias no retrase el cierre
 		spm::CheckService::shutdown();
 		serviceConnected = false;
+		spm::UpdateService::shutdown();
+		// Lo preparado se aplica cuando OBS termine de cerrar (SPEC.md, sección 9.4)
+		spm::UpdateService::launchApplierIfPending();
 	}
 }
 
@@ -118,5 +122,6 @@ void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(on_frontend_event, nullptr);
 	spm::CheckService::shutdown();
+	spm::UpdateService::shutdown();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

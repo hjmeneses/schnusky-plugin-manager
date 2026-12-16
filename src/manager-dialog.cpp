@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "manager-dialog.hpp"
 #include "checker.hpp"
 #include "store.hpp"
+#include "updater.hpp"
 
 #include <obs-module.h>
 
@@ -399,8 +400,109 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		updateStatus();
 	});
 
+	// Actualizaciones (hito 3a): elegir archivo -> confirmar -> descargar y preparar -> aplicar al cerrar OBS
+	auto *updates = UpdateService::instance();
+	connect(updates, &UpdateService::resolved, this, [this](const QString &module, const Asset &asset) {
+		const Plugin *p = nullptr;
+		for (const Plugin &q : inventory_.plugins) {
+			if (q.module == module)
+				p = &q;
+		}
+		if (!p)
+			return;
+		const CheckResult r = CheckService::instance()->results().value(module);
+		QString info =
+			T("Update.Confirm.Text")
+				.arg(p->displayName, p->version.isEmpty() ? T("Version.Unknown") : p->version, r.latest)
+				.arg(asset.name)
+				.arg(QLocale().formattedDataSize(asset.size))
+				.arg(asset.sha256.isEmpty() ? T("Update.Confirm.NoChecksum") : asset.sha256);
+		if (p->origin == Origin::ProgramFiles)
+			info += QStringLiteral("\n\n") + T("Update.Confirm.Moves");
+		const auto answer = QMessageBox::question(this, T("Update.Confirm.Title"), info,
+							  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
+		if (answer != QMessageBox::Yes) {
+			updateStatus();
+			return;
+		}
+		UpdateRequest req{p->module,  p->displayName, r.repo,      r.latest,
+				  p->version, p->binaryPath,  p->dataPath, p->origin};
+		UpdateService::instance()->prepare(req, asset);
+		status_->setText(T("Update.Downloading").arg(p->displayName).arg(0));
+	});
+	connect(updates, &UpdateService::progress, this, [this](const QString &module, qint64 done, qint64 total) {
+		const int pct = total > 0 ? int(done * 100 / total) : 0;
+		status_->setText(T("Update.Downloading").arg(module).arg(pct));
+	});
+	connect(updates, &UpdateService::prepared, this, [this](const QString &module) {
+		fillResults();
+		status_->setText(T("Update.Prepared").arg(module));
+	});
+	connect(updates, &UpdateService::failed, this, [this](const QString &module, const QString &message) {
+		fillResults();
+		updateStatus();
+		QMessageBox::warning(this, T("Update.Failed.Title"), T("Update.Failed.Text").arg(module, message));
+	});
+
+	// Lo que aplicó el ayudante al cerrar OBS: se muestra en esta ventana y ya no en la siguiente
+	const QVector<ApplyResult> applied = UpdateService::lastResults();
+	if (!applied.isEmpty()) {
+		QStringList lines;
+		for (const ApplyResult &a : applied)
+			lines << (a.ok ? T("Applied.Ok") : T("Applied.Fail")).arg(a.module, a.version, a.message);
+		appliedSummary_ = T("Applied.Header") + QLatin1Char('\n') + lines.join(QLatin1Char('\n'));
+		UpdateService::markResultsSeen();
+	}
+
 	refresh();
 	updateTabControls();
+}
+
+void ManagerDialog::startUpdate(const QString &module)
+{
+	for (const Plugin &p : inventory_.plugins) {
+		if (p.module != module)
+			continue;
+		const CheckResult r = CheckService::instance()->results().value(module);
+		const UpdateRequest req{p.module,  p.displayName, r.repo,     r.latest,
+					p.version, p.binaryPath,  p.dataPath, p.origin};
+		const QString why = UpdateService::cannotUpdate(req);
+		if (!why.isEmpty()) {
+			QMessageBox::information(this, T("Update.Confirm.Title"), why);
+			return;
+		}
+		if (!UpdateService::instance()->resolve(req)) {
+			QMessageBox::information(this, T("Update.Confirm.Title"), T("Update.Busy"));
+			return;
+		}
+		status_->setText(T("Update.Resolving").arg(p.displayName));
+		return;
+	}
+}
+
+void ManagerDialog::startRollback(const QString &module)
+{
+	auto *updates = UpdateService::instance();
+	const QVector<Backup> list = updates->backups(module);
+	if (list.isEmpty())
+		return;
+	for (const Plugin &p : inventory_.plugins) {
+		if (p.module != module)
+			continue;
+		const Backup &b = list.first();
+		if (QMessageBox::question(this, T("Rollback.Title"),
+					  T("Rollback.Text").arg(p.displayName, p.version, b.version),
+					  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+			return;
+		const UpdateRequest req{p.module,  p.displayName, QString(),  b.version,
+					p.version, p.binaryPath,  p.dataPath, p.origin};
+		QString error;
+		if (!updates->scheduleRollback(req, b, &error))
+			QMessageBox::warning(this, T("Rollback.Title"), error);
+		fillResults();
+		status_->setText(T("Update.Prepared").arg(p.displayName));
+		return;
+	}
 }
 
 // Cada pestaña muestra solo sus controles
@@ -424,6 +526,8 @@ void ManagerDialog::refresh(bool force)
 	QString text = T("Summary").arg(inventory_.obsVersion).arg(thirdParty).arg(inventory_.problems.size());
 	text += QLatin1Char('\n');
 	text += inventory_.logPath.isEmpty() ? T("Summary.NoLog") : T("Summary.Log").arg(inventory_.logPath);
+	if (!appliedSummary_.isEmpty())
+		text += QLatin1Char('\n') + appliedSummary_;
 	summary_->setText(text);
 
 	fillPlugins();
@@ -546,6 +650,9 @@ void ManagerDialog::fillResults()
 {
 	const auto &results = CheckService::instance()->results();
 	const QIcon up = style()->standardIcon(QStyle::SP_ArrowUp);
+	const QIcon clock = style()->standardIcon(QStyle::SP_BrowserReload);
+	auto *updates = UpdateService::instance();
+	const QStringList pending = updates->pendingModules();
 
 	plugins_->setSortingEnabled(false);
 	for (int row = 0; row < plugins_->rowCount(); ++row) {
@@ -590,6 +697,12 @@ void ManagerDialog::fillResults()
 		latest->setFont(font);
 		update->setIcon(hasUpdate ? up : QIcon());
 		plugins_->item(row, ColName)->setData(RoleHasUpdate, hasUpdate || r.status == UpdateStatus::Unconfirmed);
+
+		// Algo preparado para aplicarse al cerrar OBS manda sobre el estado de la revisión
+		if (pending.contains(p->module)) {
+			update->setText(T("Update.Pending").arg(updates->pendingVersion(p->module)));
+			update->setIcon(clock);
+		}
 	}
 	plugins_->setSortingEnabled(true);
 	plugins_->resizeColumnsToContents();
@@ -655,6 +768,26 @@ void ManagerDialog::showMenu(const QPoint &pos)
 	connect(menu.addAction(T("Menu.OpenFolder")), &QAction::triggered, this, [binary] { openFolderOf(binary); });
 
 	if (p->origin != Origin::Core) {
+		// Actualizar, cancelar lo pendiente o volver al respaldo (hito 3a)
+		menu.addSeparator();
+		auto *updates = UpdateService::instance();
+		if (updates->pendingModules().contains(module)) {
+			connect(menu.addAction(T("Menu.CancelPending")), &QAction::triggered, this, [this, module] {
+				UpdateService::instance()->cancelPending(module);
+				fillResults();
+				updateStatus();
+			});
+		} else {
+			QAction *upd = menu.addAction(T("Menu.Update").arg(r.latest));
+			upd->setEnabled(r.status == UpdateStatus::UpdateAvailable && !updates->busy());
+			connect(upd, &QAction::triggered, this, [this, module] { startUpdate(module); });
+			const QVector<Backup> saved = updates->backups(module);
+			if (!saved.isEmpty()) {
+				connect(menu.addAction(T("Menu.Rollback").arg(saved.first().version)),
+					&QAction::triggered, this, [this, module] { startRollback(module); });
+			}
+		}
+
 		menu.addSeparator();
 		Settings settings = Settings::load();
 		const bool beta = r.channel == QStringLiteral("beta");
@@ -767,6 +900,15 @@ void ManagerDialog::showDetails(int row)
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dlg);
 	connect(buttons, &QDialogButtonBox::rejected, dlg, &QDialog::close);
 	const QString binary = p->binaryPath;
+	if (r.status == UpdateStatus::UpdateAvailable &&
+	    !UpdateService::instance()->pendingModules().contains(p->module)) {
+		auto *upd = buttons->addButton(T("Menu.Update").arg(r.latest), QDialogButtonBox::ActionRole);
+		const QString module = p->module;
+		connect(upd, &QPushButton::clicked, dlg, [this, dlg, module] {
+			dlg->close();
+			startUpdate(module);
+		});
+	}
 	auto *folder = buttons->addButton(T("Menu.OpenFolder"), QDialogButtonBox::ActionRole);
 	connect(folder, &QPushButton::clicked, dlg, [binary] { openFolderOf(binary); });
 	const QString page = pageFor(r);
