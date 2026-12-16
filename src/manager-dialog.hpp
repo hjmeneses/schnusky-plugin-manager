@@ -22,6 +22,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "updater.hpp"
 
 #include <QDialog>
+#include <QHash>
 
 class QCheckBox;
 class QFrame;
@@ -59,6 +60,8 @@ private:
 	QStringList updatable() const;
 	void updateEmptyState();
 	void exportList();
+	void importList();
+	bool requestOf(const QString &module, spm::UpdateRequest *req) const;
 	void openSettings();
 	void updateTabControls();
 	const spm::Plugin *pluginAt(int row) const;
@@ -83,4 +86,5 @@ private:
 	QStringList bulk_;        // lo que falta de "Actualizar todo"
 	QStringList bulkErrors_;
 	bool bulkRunning_ = false;
+	QHash<QString, spm::UpdateRequest> importReqs_; // plugins que se instalan desde una lista importada
 };

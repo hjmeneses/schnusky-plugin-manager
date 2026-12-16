@@ -39,7 +39,19 @@ struct Asset {
 	QString name;
 	QString url;
 	qint64 size = 0;
-	QString sha256; // vacío si el release no lo publica
+	QString sha256;  // vacío si el release no lo publica
+	QString version; // la del release elegido (al importar se pide "la última")
+	bool msi = false;
+	bool forum = false; // del foro de OBS: el nombre y el tipo se saben al descargar
+};
+
+// Una entrada de "Aplicaciones instaladas" que corresponde a un plugin (instalador Inno, MSI u otro)
+struct InstallerRecord {
+	QString key;  // HKLM\...\Uninstall\<nombre>, para el aplicador
+	QString name; // DisplayName
+	QString version;
+	QString kind; // inno, msi u other
+	QString uninstaller;
 };
 
 struct UpdateRequest {
@@ -51,6 +63,7 @@ struct UpdateRequest {
 	QString binaryPath;
 	QString dataPath;
 	Origin origin = Origin::Other;
+	QString forumUrl; // página del recurso en el foro, si no hay repo de GitHub
 };
 
 struct Backup {
@@ -77,6 +90,8 @@ public:
 
 	// Si el plugin se puede actualizar desde aquí; si no, el motivo para mostrarlo
 	static QString cannotUpdate(const UpdateRequest &req);
+	// Instaladores registrados en Windows para este plugin (SPEC.md, sección 9.5)
+	static QVector<InstallerRecord> installerRecords(const UpdateRequest &req);
 
 	// Busca el asset (en un hilo); luego resolved() o failed()
 	bool resolve(const UpdateRequest &req);
@@ -115,6 +130,6 @@ private:
 };
 
 // Elige el zip de Windows x64 de un release (expuesto para probarlo aparte)
-int scoreAsset(const QString &name, int obsMajor, const QString &module, const QString &repo);
+int scoreAsset(const QString &name, int obsMajor, const QString &module, const QString &repo, bool preferMsi = false);
 
 } // namespace spm

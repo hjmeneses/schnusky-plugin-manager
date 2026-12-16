@@ -44,6 +44,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
@@ -363,7 +364,8 @@ bool requestFor(const Inventory &inv, const QString &module, UpdateRequest *req)
 		if (p.module != module)
 			continue;
 		const CheckResult r = CheckService::instance()->results().value(module);
-		*req = {p.module, p.displayName, r.repo, r.latest, p.version, p.binaryPath, p.dataPath, p.origin};
+		*req = {p.module,     p.displayName, r.repo,   r.latest,  p.version,
+			p.binaryPath, p.dataPath,    p.origin, r.forumUrl};
 		return true;
 	}
 	return false;
@@ -479,6 +481,8 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	connect(checkNow_, &QPushButton::clicked, this, [this] { refresh(true); });
 	auto *exportButton = new QPushButton(T("Export"), this);
 	connect(exportButton, &QPushButton::clicked, this, [this] { exportList(); });
+	auto *importButton = new QPushButton(T("Import"), this);
+	connect(importButton, &QPushButton::clicked, this, [this] { importList(); });
 	auto *settingsButton = new QPushButton(T("Settings"), this);
 	connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
 
@@ -486,7 +490,8 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
 
 	// Aire alrededor del texto: el tema deja los bordes pegados a la etiqueta
-	for (QPushButton *b : {checkNow_, exportButton, settingsButton, buttons->button(QDialogButtonBox::Close)})
+	for (QPushButton *b :
+	     {checkNow_, exportButton, importButton, settingsButton, buttons->button(QDialogButtonBox::Close)})
 		roomyButton(b);
 
 	// Salud: todo contraído al abrir; este botón abre o cierra todos los grupos
@@ -515,6 +520,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	auto *bottom = new QHBoxLayout;
 	bottom->addWidget(settingsButton);
 	bottom->addWidget(exportButton);
+	bottom->addWidget(importButton);
 	bottom->addStretch(1);
 	bottom->addWidget(updateAll_);
 	bottom->addWidget(checkNow_);
@@ -551,29 +557,37 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	// Actualizaciones (hito 3a): elegir archivo -> confirmar -> descargar y preparar -> aplicar al cerrar OBS
 	auto *updates = UpdateService::instance();
 	connect(updates, &UpdateService::resolved, this, [this](const QString &module, const Asset &asset) {
-		const Plugin *p = nullptr;
-		for (const Plugin &q : inventory_.plugins) {
-			if (q.module == module)
-				p = &q;
-		}
-		if (!p)
+		UpdateRequest req;
+		if (!requestOf(module, &req))
 			return;
 		const CheckResult r = CheckService::instance()->results().value(module);
-		UpdateRequest req;
-		requestFor(inventory_, module, &req);
 		if (bulkRunning_) {
 			if (!UpdateService::instance()->prepare(req, asset))
 				continueBulk(module, T("Update.Busy"));
 			return;
 		}
+		const QString target = asset.version.isEmpty() ? r.latest : asset.version;
 		QString info =
 			T("Update.Confirm.Text")
-				.arg(nameOf(module), p->version.isEmpty() ? T("Version.Unknown") : p->version, r.latest)
-				.arg(asset.name)
-				.arg(QLocale().formattedDataSize(asset.size))
+				.arg(nameOf(module),
+				     req.installedVersion.isEmpty() ? T("Version.Unknown") : req.installedVersion,
+				     target)
+				.arg(asset.forum ? T("Update.Confirm.ForumFile") : asset.name)
+				.arg(asset.forum ? T("Update.Confirm.SizeLater")
+						 : QLocale().formattedDataSize(asset.size))
 				.arg(asset.sha256.isEmpty() ? T("Update.Confirm.NoChecksum") : asset.sha256);
-		if (p->origin == Origin::ProgramFiles)
+		if (req.origin == Origin::ProgramFiles && !req.binaryPath.isEmpty())
 			info += QStringLiteral("\n\n") + T("Update.Confirm.Moves");
+		if (asset.msi)
+			info += QStringLiteral("\n\n") + T("Update.Confirm.Msi");
+		QStringList old;
+		for (const InstallerRecord &rec : UpdateService::installerRecords(req)) {
+			if (!(asset.msi && rec.kind == QStringLiteral("msi")))
+				old << QStringLiteral("%1 %2").arg(rec.name, rec.version).trimmed();
+		}
+		if (!old.isEmpty())
+			info += QStringLiteral("\n\n") +
+				T("Update.Confirm.Installers").arg(old.join(QStringLiteral(", ")));
 		const auto answer = QMessageBox::question(this, T("Update.Confirm.Title"), info,
 							  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
 		if (answer != QMessageBox::Yes) {
@@ -615,7 +629,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 void ManagerDialog::startUpdate(const QString &module)
 {
 	UpdateRequest req;
-	if (!requestFor(inventory_, module, &req))
+	if (!requestOf(module, &req))
 		return;
 	const QString why = UpdateService::cannotUpdate(req);
 	if (!why.isEmpty()) {
@@ -643,7 +657,7 @@ QStringList ManagerDialog::updatable() const
 		    pending.contains(p.module))
 			continue;
 		UpdateRequest req;
-		if (requestFor(inventory_, p.module, &req) && UpdateService::cannotUpdate(req).isEmpty())
+		if (requestOf(p.module, &req) && UpdateService::cannotUpdate(req).isEmpty())
 			out << p.module;
 	}
 	return out;
@@ -658,7 +672,7 @@ void ManagerDialog::startUpdateAll()
 	QStringList lines;
 	for (const QString &m : list) {
 		UpdateRequest req;
-		requestFor(inventory_, m, &req);
+		requestOf(m, &req);
 		lines << T("UpdateAll.Line").arg(nameOf(m), req.installedVersion, results.value(m).latest);
 	}
 	if (QMessageBox::question(this, T("UpdateAll.Title"), T("UpdateAll.Text").arg(lines.join(QLatin1Char('\n'))),
@@ -678,7 +692,7 @@ void ManagerDialog::continueBulk(const QString &finished, const QString &error)
 	while (!bulk_.isEmpty()) {
 		const QString m = bulk_.takeFirst();
 		UpdateRequest req;
-		if (!requestFor(inventory_, m, &req))
+		if (!requestOf(m, &req))
 			continue;
 		if (UpdateService::instance()->resolve(req)) {
 			status_->setText(T("Update.Resolving").arg(nameOf(m)));
@@ -688,11 +702,133 @@ void ManagerDialog::continueBulk(const QString &finished, const QString &error)
 		bulkErrors_ << T("Update.Failed.Text").arg(nameOf(m), T("Update.Busy"));
 	}
 	bulkRunning_ = false;
+	importReqs_.clear();
 	fillResults();
 	if (!bulkErrors_.isEmpty())
 		QMessageBox::warning(this, T("Update.Failed.Title"), bulkErrors_.join(QLatin1Char('\n')));
 	else
 		status_->setText(T("UpdateAll.Done"));
+}
+
+bool ManagerDialog::requestOf(const QString &module, UpdateRequest *req) const
+{
+	if (requestFor(inventory_, module, req))
+		return true;
+	const auto it = importReqs_.constFind(module);
+	if (it == importReqs_.constEnd())
+		return false;
+	*req = *it;
+	return true;
+}
+
+// Importar plugins.json (SPEC.md, sección 9b): lo que falta y tiene fuente se instala con el mismo
+// mecanismo que una actualización, la última versión de cada uno
+void ManagerDialog::importList()
+{
+	const QString path = QFileDialog::getOpenFileName(
+		this, T("Import"), QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+		QStringLiteral("JSON (*.json)"));
+	if (path.isEmpty())
+		return;
+	QFile file(path);
+	const QJsonObject doc = file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object()
+							       : QJsonObject();
+	if (doc.value(QStringLiteral("format")).toString() != QStringLiteral("schnusky-plugin-manager/plugins/1")) {
+		QMessageBox::warning(this, T("Import"), T("Import.BadFile"));
+		return;
+	}
+
+	QSet<QString> installed;
+	for (const Plugin &p : inventory_.plugins)
+		installed.insert(p.module.toLower());
+	struct Candidate {
+		UpdateRequest req;
+		QString version;
+		bool manual;
+	};
+	QVector<Candidate> missing;
+	static const QRegularExpression ownerRepo(QStringLiteral("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"));
+	static const QRegularExpression githubUrl(QStringLiteral("github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"));
+	for (const QJsonValue v : doc.value(QStringLiteral("plugins")).toArray()) {
+		const QJsonObject o = v.toObject();
+		const QString module = o.value(QStringLiteral("module")).toString();
+		if (module.isEmpty() || installed.contains(module.toLower()))
+			continue;
+		const QJsonObject source = o.value(QStringLiteral("source")).toObject();
+		QString repo = source.value(QStringLiteral("github")).toString();
+		QString forum = source.value(QStringLiteral("forum")).toString();
+		const QString assigned = source.value(QStringLiteral("assigned")).toString();
+		if (repo.isEmpty() && ownerRepo.match(assigned).hasMatch())
+			repo = assigned;
+		if (repo.isEmpty() && githubUrl.match(assigned).hasMatch())
+			repo = githubUrl.match(assigned).captured(1);
+		if (forum.isEmpty() && assigned.contains(QStringLiteral("obsproject.com/forum/resources/")))
+			forum = assigned;
+		UpdateRequest req;
+		req.module = module;
+		req.displayName = o.value(QStringLiteral("name")).toString(module);
+		req.repo = repo;
+		req.forumUrl = forum;
+		req.origin = Origin::New;
+		missing.append({req, o.value(QStringLiteral("version")).toString(), repo.isEmpty() && forum.isEmpty()});
+	}
+	if (missing.isEmpty()) {
+		QMessageBox::information(this, T("Import"), T("Import.NothingMissing"));
+		return;
+	}
+
+	// Lista con casillas: lo que tiene fuente viene marcado; lo demás se instala a mano
+	QDialog pick(this);
+	pick.setWindowTitle(T("Import"));
+	auto *layout = new QVBoxLayout(&pick);
+	auto *label = new QLabel(T("Import.Text").arg(QDir::toNativeSeparators(path)), &pick);
+	label->setWordWrap(true);
+	layout->addWidget(label);
+	auto *list = new QListWidget(&pick);
+	for (const Candidate &c : missing) {
+		const QString where = !c.req.repo.isEmpty()       ? QStringLiteral("GitHub ") + c.req.repo
+				      : !c.req.forumUrl.isEmpty() ? T("Latest.Forum")
+								  : T("Import.Manual");
+		auto *it = new QListWidgetItem(
+			QStringLiteral("%1  ·  %2  ·  %3")
+				.arg(c.req.displayName, c.version.isEmpty() ? T("Version.Unknown") : c.version, where),
+			list);
+		it->setData(Qt::UserRole, c.req.module);
+		if (c.manual) {
+			it->setFlags(it->flags() & ~Qt::ItemIsUserCheckable & ~Qt::ItemIsEnabled);
+		} else {
+			it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+			it->setCheckState(Qt::Checked);
+		}
+	}
+	layout->addWidget(list, 1);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &pick);
+	buttons->button(QDialogButtonBox::Ok)->setText(T("Import.Install"));
+	for (QPushButton *b : {buttons->button(QDialogButtonBox::Ok), buttons->button(QDialogButtonBox::Cancel)})
+		roomyButton(b);
+	connect(buttons, &QDialogButtonBox::accepted, &pick, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &pick, &QDialog::reject);
+	layout->addWidget(buttons);
+	pick.resize(640, 420);
+	if (pick.exec() != QDialog::Accepted)
+		return;
+
+	QStringList chosen;
+	for (int i = 0; i < list->count(); ++i) {
+		if (list->item(i)->checkState() == Qt::Checked)
+			chosen << list->item(i)->data(Qt::UserRole).toString();
+	}
+	if (chosen.isEmpty() || bulkRunning_ || UpdateService::instance()->busy())
+		return;
+	importReqs_.clear();
+	for (const Candidate &c : missing) {
+		if (chosen.contains(c.req.module))
+			importReqs_.insert(c.req.module, c.req);
+	}
+	bulk_ = chosen;
+	bulkErrors_.clear();
+	bulkRunning_ = true;
+	continueBulk(QString(), QString());
 }
 
 // Nombre para mostrar: el del plugin; si solo tiene el id del módulo, el del catálogo
@@ -706,7 +842,7 @@ QString ManagerDialog::nameOf(const QString &module) const
 		const QString catalog = CheckService::instance()->results().value(module).catalogName;
 		return catalog.isEmpty() ? p.module : catalog;
 	}
-	return module;
+	return importReqs_.contains(module) ? importReqs_.value(module).displayName : module;
 }
 
 // La tabla vacía dice por qué, en vez de quedarse en blanco
@@ -1257,6 +1393,19 @@ void ManagerDialog::showDetails(int row)
 			addRow("Details.Forum", link(r.forumUrl), true);
 		if (!r.latestUrl.isEmpty() && r.latestUrl != r.forumUrl)
 			addRow("Details.Release", link(r.latestUrl), true);
+	}
+	{
+		UpdateRequest req;
+		requestOf(p->module, &req);
+		QStringList recs;
+		for (const InstallerRecord &rec : UpdateService::installerRecords(req))
+			recs << T("Details.InstallerLine")
+					.arg(rec.kind == QStringLiteral("msi")    ? QStringLiteral("MSI")
+					     : rec.kind == QStringLiteral("inno") ? QStringLiteral("Inno")
+										  : T("Details.InstallerOther"),
+					     QStringLiteral("%1 %2").arg(rec.name, rec.version).trimmed());
+		if (!recs.isEmpty())
+			addRow("Details.Installer", recs.join(QLatin1Char('\n')));
 	}
 	addRow("Details.File", p->binaryPath);
 	addRow("Details.Data", p->dataPath);

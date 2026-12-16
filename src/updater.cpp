@@ -36,6 +36,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 #include <QTextStream>
 
 namespace spm {
@@ -89,7 +90,7 @@ QStringList currentInstallPaths(const UpdateRequest &req)
 {
 	QStringList paths;
 	const QFileInfo bin(req.binaryPath);
-	switch (req.origin) {
+	switch (req.binaryPath.isEmpty() ? Origin::Other : req.origin) {
 	case Origin::New:
 		paths << bin.absolutePath();
 		break;
@@ -120,6 +121,46 @@ QStringList currentInstallPaths(const UpdateRequest &req)
 	if (!hasTarget && QFileInfo(target).isDir())
 		paths << native(target);
 	return paths;
+}
+
+// "Advanced Scene Switcher version 1.26.0 (32-bit)" -> "advancedsceneswitcher"
+QString plainName(QString s)
+{
+	s = s.toLower();
+	static const QRegularExpression tail(QStringLiteral("\\s+(version\\s+\\S+|v?\\d+(\\.\\d+)+)\\b.*$|\\(.*?\\)"));
+	s.remove(tail);
+	static const QRegularExpression nonWord(QStringLiteral("[^a-z0-9]"));
+	s.remove(nonWord);
+	return s;
+}
+
+void readUninstallKeys(const QString &root, const QString &prefix, QVector<InstallerRecord> &out)
+{
+#ifdef _WIN32
+	QSettings reg(root, QSettings::Registry64Format);
+	for (const QString &name : reg.childGroups()) {
+		if (name.trimmed().isEmpty())
+			continue; // una clave " " no se puede quitar con seguridad
+		reg.beginGroup(name);
+		InstallerRecord r;
+		r.key = prefix + QLatin1Char('\\') + name;
+		r.name = reg.value(QStringLiteral("DisplayName")).toString();
+		r.version = reg.value(QStringLiteral("DisplayVersion")).toString();
+		r.uninstaller = reg.value(QStringLiteral("UninstallString")).toString().remove(QLatin1Char('"'));
+		static const QRegularExpression inno(QStringLiteral("unins\\d+\\.exe$"),
+						     QRegularExpression::CaseInsensitiveOption);
+		r.kind = reg.value(QStringLiteral("WindowsInstaller")).toInt() == 1 ? QStringLiteral("msi")
+			 : inno.match(r.uninstaller).hasMatch()                     ? QStringLiteral("inno")
+										    : QStringLiteral("other");
+		reg.endGroup();
+		if (!r.name.isEmpty())
+			out.append(r);
+	}
+#else
+	Q_UNUSED(root);
+	Q_UNUSED(prefix);
+	Q_UNUSED(out);
+#endif
 }
 
 bool writeJob(const QString &module, const QList<QPair<QString, QString>> &fields, QString *error)
@@ -270,6 +311,51 @@ bool normalize(const QString &extracted, const QString &module, const QString &r
 	return copyTree(dllDir, ready, error);
 }
 
+// zip, 7z, msi, exe, html o vacío: el foro no siempre dice qué entrega
+QString sniff(const QString &path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+		return {};
+	const QByteArray head = f.read(512);
+	if (head.startsWith("PK\x03\x04"))
+		return QStringLiteral("zip");
+	if (head.startsWith("7z\xBC\xAF\x27\x1C"))
+		return QStringLiteral("7z");
+	if (head.startsWith("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"))
+		return QStringLiteral("msi");
+	if (head.startsWith("MZ"))
+		return QStringLiteral("exe");
+	const QByteArray text = head.trimmed().toLower();
+	if (text.startsWith("<!doctype html") || text.startsWith("<html") || text.contains("<head"))
+		return QStringLiteral("html");
+	return {};
+}
+
+// Un recurso con varios archivos muestra una página para elegir: se toma el que mejor puntúa
+QString pickForumFile(const QString &page, const UpdateRequest &req, QString *name)
+{
+	// Cada archivo es un <li>: el enlace dice "Download" y el nombre va en el título que le sigue
+	static const QRegularExpression link(QStringLiteral(
+		"href=\"([^\"]*?/download\\?file=\\d+)\"[\\s\\S]*?class=\"contentRow-title\">([\\s\\S]*?)</h3>"));
+	static const QRegularExpression tags(QStringLiteral("<[^>]+>"));
+	QString best;
+	int bestScore = 0;
+	for (auto it = link.globalMatch(page); it.hasNext();) {
+		const auto m = it.next();
+		const QString text = QString(m.captured(2)).remove(tags).simplified();
+		const int s = scoreAsset(text, obsMajor(), req.module, req.repo);
+		if (s > bestScore) {
+			bestScore = s;
+			best = QString(m.captured(1)).replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+			*name = text;
+		}
+	}
+	if (best.startsWith(QLatin1Char('/')))
+		best = QStringLiteral("https://obsproject.com") + best;
+	return best;
+}
+
 QString sha256Of(const QString &path)
 {
 	QFile f(path);
@@ -282,7 +368,7 @@ QString sha256Of(const QString &path)
 
 } // namespace
 
-int scoreAsset(const QString &name, int major, const QString &module, const QString &repo)
+int scoreAsset(const QString &name, int major, const QString &module, const QString &repo, bool preferMsi)
 {
 	// El nombre del plugin no cuenta para las palabras de abajo: obs-main-view-source no es "source"
 	QString n = name.toLower();
@@ -290,7 +376,8 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 		if (!own.isEmpty())
 			n.replace(own, QStringLiteral("plugin"));
 	}
-	if (!n.endsWith(QStringLiteral(".zip")) && !n.endsWith(QStringLiteral(".7z")))
+	const bool isMsi = n.endsWith(QStringLiteral(".msi"));
+	if (!n.endsWith(QStringLiteral(".zip")) && !n.endsWith(QStringLiteral(".7z")) && !(isMsi && preferMsi))
 		return -1;
 	for (const char *bad : {"source", "debug", "dbgsym", "symbols", "macos", "osx", "linux", "ubuntu", "arm64",
 				"aarch64", "32bit", "win32", "installer"}) {
@@ -320,6 +407,9 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 		score -= 150;
 	if (n.contains(QStringLiteral("portable")))
 		score -= 50;
+	// Instalado con MSI: se actualiza con su MSI para que Windows quede al día
+	if (isMsi)
+		score += 1000;
 	return score;
 }
 
@@ -349,14 +439,45 @@ QString UpdateService::cannotUpdate(const UpdateRequest &req)
 	Q_UNUSED(req);
 	return QString::fromUtf8(obs_module_text("Update.Cannot.Platform"));
 #else
-	if (req.origin == Origin::Core || req.origin == Origin::Other)
+	if (!req.binaryPath.isEmpty() && (req.origin == Origin::Core || req.origin == Origin::Other))
 		return QString::fromUtf8(obs_module_text("Update.Cannot.Location"));
-	if (req.repo.isEmpty())
+	if (req.repo.isEmpty() && req.forumUrl.isEmpty())
 		return QString::fromUtf8(obs_module_text("Update.Cannot.NoRepo"));
-	if (req.version.isEmpty())
+	// Sin versión pedida solo al importar (instalación nueva): entonces se toma la última
+	if (req.version.isEmpty() && !req.binaryPath.isEmpty())
 		return QString::fromUtf8(obs_module_text("Update.Cannot.NoVersion"));
 	return {};
 #endif
+}
+
+QVector<InstallerRecord> UpdateService::installerRecords(const UpdateRequest &req)
+{
+	static QVector<InstallerRecord> all;
+	static QDateTime readAt;
+	// El registro se lee una vez por minuto: el diálogo lo consulta por fila
+	if (!readAt.isValid() || readAt.secsTo(QDateTime::currentDateTime()) > 60) {
+		all.clear();
+		const QString uninstall = QStringLiteral("Microsoft\\Windows\\CurrentVersion\\Uninstall");
+		readUninstallKeys(QStringLiteral("HKEY_LOCAL_MACHINE\\Software\\") + uninstall,
+				  QStringLiteral("HKLM\\Software\\") + uninstall, all);
+		readUninstallKeys(QStringLiteral("HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\") + uninstall,
+				  QStringLiteral("HKLM\\Software\\WOW6432Node\\") + uninstall, all);
+		readUninstallKeys(QStringLiteral("HKEY_CURRENT_USER\\Software\\") + uninstall,
+				  QStringLiteral("HKCU\\Software\\") + uninstall, all);
+		readAt = QDateTime::currentDateTime();
+	}
+	// Por nombre: "OBS Background Removal" ~ obs-backgroundremoval, "tuna version 1.9.12" ~ tuna
+	QStringList wanted{plainName(req.module), plainName(req.displayName)};
+	if (req.module.startsWith(QStringLiteral("obs-")))
+		wanted << plainName(req.module.mid(4));
+	wanted.removeAll(QString());
+	QVector<InstallerRecord> out;
+	for (const InstallerRecord &r : all) {
+		const QString n = plainName(r.name);
+		if (wanted.contains(n) || (n.startsWith(QStringLiteral("obs")) && wanted.contains(n.mid(3))))
+			out.append(r);
+	}
+	return out;
 }
 
 void UpdateService::startWorker(std::function<void()> fn)
@@ -373,7 +494,25 @@ bool UpdateService::resolve(const UpdateRequest &req)
 	if (busy_)
 		return false;
 	const Settings settings = Settings::load();
-	startWorker([this, req, settings]() {
+	bool preferMsi = false;
+	for (const InstallerRecord &rec : installerRecords(req))
+		preferMsi = preferMsi || rec.kind == QStringLiteral("msi");
+
+	// Sin repo de GitHub: el foro. Qué archivo es se sabe al descargarlo (sección 7.4)
+	if (req.repo.isEmpty()) {
+		Asset forum;
+		forum.forum = true;
+		forum.version = req.version;
+		QString base = req.forumUrl;
+		while (base.endsWith(QLatin1Char('/')))
+			base.chop(1);
+		forum.url = base + QStringLiteral("/download");
+		QMetaObject::invokeMethod(
+			this, [this, m = req.module, forum] { emit resolved(m, forum); }, Qt::QueuedConnection);
+		return true;
+	}
+
+	startWorker([this, req, settings, preferMsi]() {
 		QList<QPair<QByteArray, QByteArray>> headers{{"Accept", "application/vnd.github+json"},
 							     {"X-GitHub-Api-Version", "2022-11-28"}};
 		if (!settings.githubToken.isEmpty())
@@ -394,15 +533,24 @@ bool UpdateService::resolve(const UpdateRequest &req)
 				const QJsonObject rel = v.toObject();
 				if (rel.value(QStringLiteral("draft")).toBool())
 					continue;
-				Version ver = Version::parse(rel.value(QStringLiteral("tag_name")).toString());
-				if (!ver.valid())
-					ver = Version::parse(rel.value(QStringLiteral("name")).toString());
-				if (compare(ver, want) != 0)
+				QString tag = rel.value(QStringLiteral("tag_name")).toString();
+				Version ver = Version::parse(tag);
+				if (!ver.valid()) {
+					tag = rel.value(QStringLiteral("name")).toString();
+					ver = Version::parse(tag);
+				}
+				// Sin versión pedida (importar): la última estable
+				if (req.version.isEmpty()
+					    ? (!ver.valid() || rel.value(QStringLiteral("prerelease")).toBool())
+					    : compare(ver, want) != 0)
 					continue;
+				static const QRegularExpression number(
+					QStringLiteral("\\d+(\\.\\d+)*(-[0-9A-Za-z.-]+)?"));
+				best.version = req.version.isEmpty() ? number.match(tag).captured(0) : req.version;
 				for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
 					const QJsonObject asset = a.toObject();
 					const QString name = asset.value(QStringLiteral("name")).toString();
-					const int s = scoreAsset(name, obsMajor(), req.module, req.repo);
+					const int s = scoreAsset(name, obsMajor(), req.module, req.repo, preferMsi);
 					const QString lower = name.toLower();
 					if (lower.endsWith(QStringLiteral(".exe")) ||
 					    lower.endsWith(QStringLiteral(".msi")))
@@ -413,6 +561,7 @@ bool UpdateService::resolve(const UpdateRequest &req)
 						best.url =
 							asset.value(QStringLiteral("browser_download_url")).toString();
 						best.size = qint64(asset.value(QStringLiteral("size")).toDouble());
+						best.msi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
 						QString digest = asset.value(QStringLiteral("digest")).toString();
 						best.sha256 = digest.startsWith(QStringLiteral("sha256:"))
 								      ? digest.mid(7)
@@ -457,20 +606,50 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		const QString ready = QDir(dir).filePath(QStringLiteral("ready/") + req.module);
 		QDir().mkpath(downloads);
 		QDir().mkpath(extracted);
-		const QString archive = QDir(downloads).filePath(QFileInfo(asset.name).fileName());
+		QString archive = QDir(downloads).filePath(asset.forum ? QStringLiteral("download.bin")
+								       : QFileInfo(asset.name).fileName());
+		QString assetName = asset.name;
 
 		QString error;
 		auto fail = [&](const QString &message) {
 			error = message;
 			QDir(dir).removeRecursively();
 		};
+		auto onProgress = [this, req](qint64 done, qint64 total) {
+			QMetaObject::invokeMethod(
+				this, [this, m = req.module, done, total] { emit progress(m, done, total); },
+				Qt::QueuedConnection);
+		};
 
-		const HttpResponse r =
-			httpDownload(asset.url, archive, &cancel_, [this, req](qint64 done, qint64 total) {
-				QMetaObject::invokeMethod(
-					this, [this, m = req.module, done, total] { emit progress(m, done, total); },
-					Qt::QueuedConnection);
-			});
+		HttpResponse r = httpDownload(asset.url, archive, &cancel_, onProgress);
+		QString kind = asset.msi ? QStringLiteral("msi") : QStringLiteral("zip");
+		if (!cancel_ && r.status == 200 && asset.forum) {
+			kind = sniff(archive);
+			if (kind == QStringLiteral("html")) {
+				QFile page(archive);
+				const QString chosen =
+					page.open(QIODevice::ReadOnly)
+						? pickForumFile(QString::fromUtf8(page.readAll()), req, &assetName)
+						: QString();
+				page.close();
+				kind.clear();
+				if (!chosen.isEmpty()) {
+					r = httpDownload(chosen, archive, &cancel_, onProgress);
+					if (r.status == 200)
+						kind = sniff(archive);
+				}
+			}
+			if (assetName.isEmpty())
+				assetName = QStringLiteral("%1 (%2)").arg(req.module, kind);
+			// msiexec y tar se fijan en la extensión
+			if (kind == QStringLiteral("msi") || kind == QStringLiteral("zip") ||
+			    kind == QStringLiteral("7z")) {
+				const QString named = QDir(downloads).filePath(req.module + QLatin1Char('.') + kind);
+				QFile::rename(archive, named);
+				archive = named;
+			}
+		}
+
 		if (cancel_) {
 			fail(QStringLiteral("cancelled"));
 		} else if (r.status != 200) {
@@ -478,7 +657,12 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		} else if (!asset.sha256.isEmpty() &&
 			   sha256Of(archive).compare(asset.sha256, Qt::CaseInsensitive) != 0) {
 			fail(QString::fromUtf8(obs_module_text("Update.Error.Checksum")));
-		} else {
+		} else if (kind == QStringLiteral("exe")) {
+			fail(QString::fromUtf8(obs_module_text("Update.Error.ForumInstaller")));
+		} else if (kind != QStringLiteral("zip") && kind != QStringLiteral("7z") &&
+			   kind != QStringLiteral("msi")) {
+			fail(QString::fromUtf8(obs_module_text("Update.Error.ForumNoFile")));
+		} else if (kind != QStringLiteral("msi")) {
 			QByteArray listing;
 			if (!runTar({QStringLiteral("-tf"), archive}, &listing, &error)) {
 				fail(error);
@@ -502,22 +686,45 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		}
 
 		if (error.isEmpty()) {
+			const bool msi = kind == QStringLiteral("msi");
+			const QString version = req.version.isEmpty() ? asset.version : req.version;
 			QList<QPair<QString, QString>> job{
-				{QStringLiteral("type"), QStringLiteral("update")},
+				{QStringLiteral("type"), msi ? QStringLiteral("msi") : QStringLiteral("update")},
 				{QStringLiteral("module"), req.module},
 				{QStringLiteral("name"), req.displayName},
-				{QStringLiteral("version"), req.version},
+				{QStringLiteral("version"), version},
 				{QStringLiteral("oldVersion"), req.installedVersion},
-				{QStringLiteral("asset"), asset.name},
-				{QStringLiteral("ready"), native(ready)},
+				{QStringLiteral("asset"), assetName},
+				{msi ? QStringLiteral("msi") : QStringLiteral("ready"), native(msi ? archive : ready)},
 				{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(req.module))},
 			};
 			for (const QString &p : currentInstallPaths(req))
 				job.append({QStringLiteral("remove"), p});
+			// Instaladores viejos de este plugin: su registro deja de valer (sección 9.5)
+			for (const InstallerRecord &rec : installerRecords(req)) {
+				if (rec.kind == QStringLiteral("msi")) {
+					if (!msi) // un MSI reemplazado por zip se desinstala primero
+						job.append({QStringLiteral("msiuninstall"),
+							    rec.key.section(QLatin1Char('\\'), -1)});
+					continue;
+				}
+				job.append({QStringLiteral("unregister"), rec.key});
+				// unins###.exe/.dat de Inno en la carpeta de OBS: solo el de esta entrada
+				if (rec.kind == QStringLiteral("inno") &&
+				    rec.uninstaller.contains(QStringLiteral("obs-studio"), Qt::CaseInsensitive)) {
+					const QFileInfo exe(rec.uninstaller);
+					for (const QString &ext : {QStringLiteral(".exe"), QStringLiteral(".dat")}) {
+						const QString p =
+							QDir(exe.absolutePath()).filePath(exe.completeBaseName() + ext);
+						if (QFileInfo::exists(p))
+							job.append({QStringLiteral("remove"), native(p)});
+					}
+				}
+			}
 			if (writeJob(req.module, job, &error)) {
-				// Solo queda ready/ y job.txt
-				QDir(downloads).removeRecursively();
 				QDir(extracted).removeRecursively();
+				if (!msi) // solo queda ready/ y job.txt; el MSI se queda en download/ para el aplicador
+					QDir(downloads).removeRecursively();
 			} else {
 				fail(error);
 			}

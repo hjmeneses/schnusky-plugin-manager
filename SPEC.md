@@ -107,10 +107,14 @@ Comparación de versiones: semver con prerelease; formatos de 1 a 4 números com
    - si algo falla, restaura el respaldo;
    - escribe un resultado que el plugin muestra en el siguiente arranque, sin ventana emergente: un punto en el menú y el detalle en el diálogo.
    - Pide UAC solo si la carpeta destino no es escribible (pasa: `jjanamorphic-lens` y `k2i-voicebox` lo pidieron).
-5. **MSI**: se ejecuta con `msiexec /i … /passive` desde el aplicador, también con OBS cerrado; si existe una instalación vieja con desinstalador (Inno, `unins*.exe`) se respalda y se desinstala antes, como se hizo a mano con Background Removal.
+5. **Instaladores registrados** (revisado 2026-12-16: 13 entradas Inno y 1 MSI en "Aplicaciones instaladas", varias duplicadas o de plugins que ya no están; los 7 plugins tuyos que publican MSI también publican zip):
+   - **MSI solo si el plugin se instaló con MSI**: entonces se usa el `.msi` del release con `msiexec /i … /passive` desde el aplicador, para que Windows quede al día. Si ese release no trae MSI, se usa el zip y antes `msiexec /x` del producto viejo.
+   - **Inno u otro**: no se ejecuta su desinstalador (el de Inno comparte la carpeta de OBS; uno NSIS viejo de atkAudio apuntaba a toda la carpeta de plugins). Al actualizar se respalda su entrada (`reg export`) y su `unins###.exe/.dat`, y se quitan. Volver atrás las devuelve (`reg import`).
+   - Se reconocen por nombre (`DisplayName` sin "version x" ni "(32-bit)") contra el módulo y el nombre del plugin. Los detalles del plugin los muestran.
 6. **Volver atrás**: botón por plugin que restaura el último respaldo (también al cerrar OBS).
 7. **Lista de archivos**: al instalar se guarda qué archivos puso cada plugin (`installed.json`), para desinstalar limpio y no dejar DLL huérfanas en `obs-plugins\64bit`.
-8. **Modo rescate**: `schnusky-pm-apply.exe` también se puede abrir solo, con OBS cerrado, para cuando OBS no arranca por un plugin. Muestra los plugins instalados con sus respaldos y permite restaurar el último respaldo o apartar un plugin (moverlo a `backups\disabled\`) sin abrir OBS. No usa red.
+8. **Foro de OBS** (sin repo de GitHub): `…/resources/<id>/download` sin sesión. Devuelve el archivo (jrDockie), una página "Choose file…" con un `<li>` por archivo (enlace `download?file=N` y el nombre en `contentRow-title`; se elige con el mismo puntaje que en GitHub), o una redirección a otro sitio (no se sigue como descarga). El tipo se reconoce por los primeros bytes: zip, 7z o MSI sí; un `.exe` no se ejecuta. Sin SHA-256 publicado.
+9. **Modo rescate**: `schnusky-pm-apply.exe` también se puede abrir solo, con OBS cerrado, para cuando OBS no arranca por un plugin. Muestra los plugins instalados con sus respaldos y permite restaurar el último respaldo o apartar un plugin (moverlo a `backups\disabled\`) sin abrir OBS. No usa red.
 
 ## 9b. Exportar e importar
 
