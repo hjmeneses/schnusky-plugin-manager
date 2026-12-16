@@ -25,6 +25,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -144,6 +145,18 @@ QTableWidgetItem *item(const QString &text, const QString &tooltip = QString())
 	return it;
 }
 
+// Ancho y alto mínimos según la fuente, sin hoja de estilo: el tema de OBS sigue dibujando el botón
+void roomyButton(QPushButton *button)
+{
+	if (!button)
+		return;
+	const QFontMetrics fm(button->font());
+	const int padX = fm.horizontalAdvance(QStringLiteral("MM"));
+	const int padY = fm.height() / 2;
+	button->setMinimumWidth(fm.horizontalAdvance(button->text()) + 2 * padX);
+	button->setMinimumHeight(fm.height() + 2 * padY);
+}
+
 void openFolderOf(const QString &path)
 {
 	if (path.isEmpty())
@@ -187,6 +200,10 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
+
+	// Aire alrededor del texto: el tema deja los bordes pegados a la etiqueta
+	for (QPushButton *b : {checkNow, buttons->button(QDialogButtonBox::Close)})
+		roomyButton(b);
 
 	auto *bottom = new QHBoxLayout;
 	bottom->addWidget(showCore_);
