@@ -27,6 +27,7 @@ class QLabel;
 class QPushButton;
 class QTabWidget;
 class QTableWidget;
+class QTreeWidget;
 
 // Diálogo no modal de Herramientas (SPEC.md, sección 4)
 class ManagerDialog : public QDialog {
@@ -43,8 +44,10 @@ private:
 	void updateStatus(int done = -1, int total = -1);
 	void applyFilter();
 	void showMenu(const QPoint &pos);
+	void showDetails(int row);
 	void exportList();
 	void openSettings();
+	void updateTabControls();
 	const spm::Plugin *pluginAt(int row) const;
 
 	spm::Inventory inventory_;
@@ -52,8 +55,9 @@ private:
 	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;
-	QTableWidget *problems_ = nullptr;
+	QTreeWidget *problems_ = nullptr;
 	QCheckBox *showCore_ = nullptr;
 	QCheckBox *onlyUpdates_ = nullptr;
+	QPushButton *expandAll_ = nullptr;
 	QPushButton *checkNow_ = nullptr;
 };

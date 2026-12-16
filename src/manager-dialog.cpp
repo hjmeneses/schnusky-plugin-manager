@@ -43,6 +43,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -51,6 +54,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -242,10 +246,39 @@ bool validSource(const QString &text)
 	       text.startsWith(QStringLiteral("https://obsproject.com/forum/resources/"), Qt::CaseInsensitive);
 }
 
-// Columnas de la tabla de plugins
-enum PluginColumn { ColName, ColModule, ColOrigin, ColVersion, ColSource, ColLatest, ColUpdate, ColState };
-// Columnas de la tabla de salud
-enum ProblemColumn { PColProblem, PColModule, PColDetail, PColFix };
+// Ojo para "ver detalles", dibujado con el color de texto del tema para que se vea en claro y en oscuro
+QIcon eyeIcon(const QPalette &palette)
+{
+	constexpr qreal scale = 2.0; // nítido en pantallas con escala
+	QPixmap pm(int(16 * scale), int(16 * scale));
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.scale(scale, scale);
+	const QColor color = palette.color(QPalette::Text);
+	p.setPen(QPen(color, 1.3));
+	QPainterPath outline;
+	outline.moveTo(1.5, 8);
+	outline.quadTo(8, 1.5, 14.5, 8);
+	outline.quadTo(8, 14.5, 1.5, 8);
+	p.drawPath(outline);
+	p.setBrush(color);
+	p.drawEllipse(QPointF(8, 8), 2.4, 2.4);
+	p.end();
+	pm.setDevicePixelRatio(scale);
+	return QIcon(pm);
+}
+
+QString link(const QString &url)
+{
+	const QString e = url.toHtmlEscaped();
+	return QStringLiteral("<a href=\"%1\">%1</a>").arg(e);
+}
+
+// Columnas de la tabla de plugins; lo demás está en los detalles (el ojo)
+enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColState };
+// Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
+enum ProblemColumn { PColProblem, PColDetail, PColFix };
 
 constexpr int RoleBinary = Qt::UserRole;
 constexpr int RoleCore = Qt::UserRole + 1;
@@ -264,16 +297,30 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	summary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	summary_->setWordWrap(true);
 
-	plugins_ = makeTable({T("Col.Plugin"), T("Col.Module"), T("Col.Origin"), T("Col.Installed"),
-			      T("Col.VersionSource"), T("Col.Latest"), T("Col.Update"), T("Col.State")},
+	plugins_ = makeTable({QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update"),
+			      T("Col.State")},
 			     this);
 	plugins_->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(plugins_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) { showMenu(p); });
-	problems_ = makeTable({T("Col.Problem"), T("Col.Plugin"), T("Col.Detail"), T("Col.Fix")}, this);
+
+	problems_ = new QTreeWidget(this);
+	problems_->setColumnCount(3);
+	problems_->setHeaderLabels({T("Col.Problem"), T("Col.Detail"), T("Col.Fix")});
+	problems_->setAlternatingRowColors(true);
+	problems_->setUniformRowHeights(true);
+	problems_->setSelectionMode(QAbstractItemView::SingleSelection);
+	problems_->header()->setStretchLastSection(true);
+	// Las columnas se miden con lo visible: al abrir un grupo se vuelven a medir
+	connect(problems_, &QTreeWidget::itemExpanded, this, [this] {
+		problems_->resizeColumnToContents(PColProblem);
+		problems_->resizeColumnToContents(PColDetail);
+		problems_->setColumnWidth(PColDetail, qMin(problems_->columnWidth(PColDetail), 520));
+	});
 
 	tabs_ = new QTabWidget(this);
 	tabs_->addTab(plugins_, T("Tab.Plugins"));
 	tabs_->addTab(problems_, T("Tab.Health"));
+	connect(tabs_, &QTabWidget::currentChanged, this, [this] { updateTabControls(); });
 
 	status_ = new QLabel(this);
 	status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -297,9 +344,26 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	for (QPushButton *b : {checkNow_, exportButton, settingsButton, buttons->button(QDialogButtonBox::Close)})
 		roomyButton(b);
 
+	// Salud: todo contraído al abrir; este botón abre o cierra todos los grupos
+	expandAll_ = new QPushButton(T("Health.ExpandAll"), this);
+	expandAll_->setCheckable(true);
+	connect(expandAll_, &QPushButton::toggled, this, [this](bool on) {
+		if (on)
+			problems_->expandAll();
+		else
+			problems_->collapseAll();
+		expandAll_->setText(on ? T("Health.CollapseAll") : T("Health.ExpandAll"));
+	});
+	roomyButton(expandAll_);
+	expandAll_->setMinimumWidth(
+		qMax(expandAll_->minimumWidth(),
+		     QFontMetrics(expandAll_->font()).horizontalAdvance(T("Health.CollapseAll")) +
+			     4 * QFontMetrics(expandAll_->font()).horizontalAdvance(QLatin1Char('M'))));
+
 	auto *filters = new QHBoxLayout;
 	filters->addWidget(showCore_);
 	filters->addWidget(onlyUpdates_);
+	filters->addWidget(expandAll_);
 	filters->addStretch(1);
 	filters->addWidget(status_);
 
@@ -316,22 +380,16 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	layout->addLayout(filters);
 	layout->addLayout(bottom);
 
-	// Doble clic: en "Última" o "Actualización" abre la página; en lo demás, la carpeta
-	connect(plugins_, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
-		const Plugin *p = pluginAt(row);
-		if (!p)
-			return;
-		if (column == ColLatest || column == ColUpdate) {
-			const QString page = pageFor(CheckService::instance()->results().value(p->module));
-			if (!page.isEmpty())
-				QDesktopServices::openUrl(QUrl(page));
-			return;
-		}
-		openFolderOf(p->binaryPath);
+	// Detalles: clic en el ojo o doble clic en la fila
+	connect(plugins_, &QTableWidget::cellClicked, this, [this](int row, int column) {
+		if (column == ColEye)
+			showDetails(row);
 	});
-	connect(problems_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-		if (auto *it = problems_->item(row, PColProblem))
-			openFolderOf(it->data(RoleBinary).toString());
+	connect(plugins_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) { showDetails(row); });
+	// Salud: doble clic en un plugin abre su carpeta (en un grupo, lo abre o cierra como siempre)
+	connect(problems_, &QTreeWidget::itemDoubleClicked, this, [](QTreeWidgetItem *it, int) {
+		if (it && it->parent())
+			openFolderOf(it->data(PColProblem, RoleBinary).toString());
 	});
 
 	auto *service = CheckService::instance();
@@ -342,6 +400,16 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	});
 
 	refresh();
+	updateTabControls();
+}
+
+// Cada pestaña muestra solo sus controles
+void ManagerDialog::updateTabControls()
+{
+	const bool health = tabs_->currentWidget() == problems_;
+	showCore_->setVisible(!health);
+	onlyUpdates_->setVisible(!health);
+	expandAll_->setVisible(health);
 }
 
 void ManagerDialog::refresh(bool force)
@@ -387,30 +455,28 @@ void ManagerDialog::fillPlugins()
 			flagged.insert(pr.module.toLower());
 	}
 	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
+	const QIcon eye = eyeIcon(plugins_->palette());
 
 	plugins_->setSortingEnabled(false);
 	plugins_->setRowCount(0);
 	plugins_->setRowCount(int(inventory_.plugins.size()));
 	int row = 0;
 	for (const Plugin &p : inventory_.plugins) {
-		QString tip = T("Tip.Binary").arg(p.binaryPath);
-		if (!p.dataPath.isEmpty())
-			tip += QLatin1Char('\n') + T("Tip.Data").arg(p.dataPath);
-		if (!p.repository.isEmpty())
-			tip += QLatin1Char('\n') + T("Tip.Repository").arg(p.repository);
+		auto *details = item(QString(), T("Tip.Details"));
+		details->setIcon(eye);
 
-		auto *name = item(p.displayName, tip);
+		auto *name = item(p.displayName, p.module);
 		name->setData(RoleBinary, p.binaryPath);
 		name->setData(RoleCore, p.origin == Origin::Core);
 		name->setData(RoleIndex, row);
 		if (flagged.contains(p.module.toLower()))
 			name->setIcon(warning);
 
+		plugins_->setItem(row, ColEye, details);
 		plugins_->setItem(row, ColName, name);
-		plugins_->setItem(row, ColModule, item(p.module, tip));
-		plugins_->setItem(row, ColOrigin, item(originText(p.origin), p.binaryPath));
-		plugins_->setItem(row, ColVersion, item(p.version.isEmpty() ? T("Version.Unknown") : p.version));
-		plugins_->setItem(row, ColSource, item(sourceText(p.versionSource)));
+		plugins_->setItem(row, ColVersion,
+				  item(p.version.isEmpty() ? T("Version.Unknown") : p.version,
+				       sourceText(p.versionSource)));
 		plugins_->setItem(row, ColLatest, item(QString()));
 		plugins_->setItem(row, ColUpdate, item(QString()));
 		plugins_->setItem(row, ColState, item(stateText(p.state), p.failReason));
@@ -420,24 +486,60 @@ void ManagerDialog::fillPlugins()
 	plugins_->resizeColumnsToContents();
 }
 
+// Un grupo por tipo de problema, contraído; si el arreglo es el mismo para todos, va una vez en el grupo
 void ManagerDialog::fillProblems()
 {
-	problems_->setSortingEnabled(false);
-	problems_->setRowCount(0);
-	problems_->setRowCount(int(inventory_.problems.size()));
-	int row = 0;
-	for (const Problem &pr : inventory_.problems) {
-		const ProblemText t = describe(pr);
-		auto *title = item(t.title);
-		title->setData(RoleBinary, pr.paths.value(0));
-		problems_->setItem(row, PColProblem, title);
-		problems_->setItem(row, PColModule, item(pr.module));
-		problems_->setItem(row, PColDetail, item(t.detail, pr.paths.join(QLatin1Char('\n'))));
-		problems_->setItem(row, PColFix, item(t.fix, t.fix));
-		++row;
+	problems_->clear();
+	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
+
+	// inventory_.problems ya viene ordenado por tipo
+	for (qsizetype i = 0; i < inventory_.problems.size();) {
+		const ProblemKind kind = inventory_.problems[i].kind;
+		qsizetype end = i;
+		while (end < inventory_.problems.size() && inventory_.problems[end].kind == kind)
+			++end;
+
+		QVector<ProblemText> texts;
+		bool sameFix = true;
+		for (qsizetype k = i; k < end; ++k) {
+			texts.append(describe(inventory_.problems[k]));
+			sameFix = sameFix && texts.last().fix == texts.first().fix;
+		}
+
+		auto *group = new QTreeWidgetItem(problems_);
+		group->setText(PColProblem, QStringLiteral("%1 (%2)").arg(texts.first().title).arg(end - i));
+		group->setIcon(PColProblem, kind == ProblemKind::NoManifest ? QIcon() : warning);
+		if (sameFix) {
+			group->setText(PColFix, texts.first().fix);
+			group->setToolTip(PColFix, texts.first().fix);
+		}
+		QFont bold = group->font(PColProblem);
+		bold.setBold(true);
+		group->setFont(PColProblem, bold);
+
+		for (qsizetype k = i; k < end; ++k) {
+			const Problem &pr = inventory_.problems[k];
+			const ProblemText &t = texts[k - i];
+			auto *child = new QTreeWidgetItem(group);
+			child->setText(PColProblem, pr.module);
+			child->setData(PColProblem, RoleBinary, pr.paths.value(0));
+			child->setText(PColDetail, t.detail);
+			child->setToolTip(PColDetail, pr.paths.join(QLatin1Char('\n')));
+			if (!sameFix) {
+				child->setText(PColFix, t.fix);
+				child->setToolTip(PColFix, t.fix);
+			}
+		}
+		i = end;
 	}
-	problems_->setSortingEnabled(true);
-	problems_->resizeColumnsToContents();
+
+	if (expandAll_->isChecked())
+		problems_->expandAll();
+	else
+		problems_->collapseAll();
+	problems_->resizeColumnToContents(PColProblem);
+	problems_->resizeColumnToContents(PColDetail);
+	problems_->setColumnWidth(PColDetail, qMin(problems_->columnWidth(PColDetail), 520));
 }
 
 void ManagerDialog::fillResults()
@@ -490,8 +592,7 @@ void ManagerDialog::fillResults()
 		plugins_->item(row, ColName)->setData(RoleHasUpdate, hasUpdate || r.status == UpdateStatus::Unconfirmed);
 	}
 	plugins_->setSortingEnabled(true);
-	plugins_->resizeColumnToContents(ColLatest);
-	plugins_->resizeColumnToContents(ColUpdate);
+	plugins_->resizeColumnsToContents();
 	applyFilter();
 }
 
@@ -545,6 +646,8 @@ void ManagerDialog::showMenu(const QPoint &pos)
 	const CheckResult r = CheckService::instance()->results().value(module);
 
 	QMenu menu(this);
+	connect(menu.addAction(eyeIcon(menu.palette()), T("Menu.Details")), &QAction::triggered, this,
+		[this, row] { showDetails(row); });
 	const QString page = pageFor(r);
 	QAction *openPage = menu.addAction(T("Menu.OpenPage"));
 	openPage->setEnabled(!page.isEmpty());
@@ -600,6 +703,86 @@ void ManagerDialog::showMenu(const QPoint &pos)
 			});
 	}
 	menu.exec(plugins_->viewport()->mapToGlobal(pos));
+}
+
+// Todo lo que no cabe en la tabla, en una ventanita no modal por plugin
+void ManagerDialog::showDetails(int row)
+{
+	const Plugin *p = pluginAt(row);
+	if (!p)
+		return;
+	const CheckResult r = CheckService::instance()->results().value(p->module);
+
+	auto *dlg = new QDialog(this);
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->setWindowTitle(p->displayName);
+
+	auto *form = new QFormLayout;
+	form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+	auto addRow = [&](const char *label, const QString &value, bool rich = false) {
+		if (value.isEmpty())
+			return;
+		auto *v = new QLabel(dlg);
+		v->setTextFormat(rich ? Qt::RichText : Qt::PlainText);
+		v->setText(value);
+		v->setWordWrap(true);
+		v->setOpenExternalLinks(rich);
+		v->setTextInteractionFlags(rich ? Qt::TextBrowserInteraction : Qt::TextSelectableByMouse);
+		form->addRow(T(label), v);
+	};
+
+	addRow("Col.Module", p->module);
+	addRow("Col.Origin", originText(p->origin));
+	addRow("Col.State",
+	       p->failReason.isEmpty() ? stateText(p->state) : stateText(p->state) + QLatin1Char('\n') + p->failReason);
+	addRow("Col.Installed", p->version.isEmpty()
+					? T("Version.Unknown")
+					: QStringLiteral("%1 (%2)").arg(p->version, sourceText(p->versionSource)));
+	if (p->origin != Origin::Core) {
+		if (!r.latest.isEmpty())
+			addRow("Col.Latest", QStringLiteral("%1 (%2)").arg(r.latest, latestSourceText(r.source)));
+		addRow("Col.Update", updateText(r));
+		if (!r.channel.isEmpty())
+			addRow("Details.Channel",
+			       r.channel == QStringLiteral("beta") ? T("Channel.Beta") : T("Channel.Stable"));
+		addRow("Details.Catalog", r.catalogVersion);
+		if (!r.repo.isEmpty())
+			addRow("Details.Repository", link(QStringLiteral("https://github.com/") + r.repo), true);
+		if (!r.forumUrl.isEmpty())
+			addRow("Details.Forum", link(r.forumUrl), true);
+		if (!r.latestUrl.isEmpty() && r.latestUrl != r.forumUrl)
+			addRow("Details.Release", link(r.latestUrl), true);
+	}
+	addRow("Details.File", p->binaryPath);
+	addRow("Details.Data", p->dataPath);
+
+	QStringList issues;
+	for (const Problem &pr : inventory_.problems) {
+		if (pr.module.compare(p->module, Qt::CaseInsensitive) == 0)
+			issues << describe(pr).title;
+	}
+	addRow("Tab.Health", issues.join(QLatin1Char('\n')));
+	addRow("Details.Note", r.note);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dlg);
+	connect(buttons, &QDialogButtonBox::rejected, dlg, &QDialog::close);
+	const QString binary = p->binaryPath;
+	auto *folder = buttons->addButton(T("Menu.OpenFolder"), QDialogButtonBox::ActionRole);
+	connect(folder, &QPushButton::clicked, dlg, [binary] { openFolderOf(binary); });
+	const QString page = pageFor(r);
+	if (!page.isEmpty()) {
+		auto *open = buttons->addButton(T("Menu.OpenPage"), QDialogButtonBox::ActionRole);
+		connect(open, &QPushButton::clicked, dlg, [page] { QDesktopServices::openUrl(QUrl(page)); });
+	}
+	for (QAbstractButton *b : buttons->buttons())
+		roomyButton(qobject_cast<QPushButton *>(b));
+
+	auto *layout = new QVBoxLayout(dlg);
+	layout->addLayout(form);
+	layout->addStretch(1);
+	layout->addWidget(buttons);
+	dlg->resize(640, dlg->sizeHint().height());
+	dlg->show();
 }
 
 // plugins.json (SPEC.md, sección 9b): la lista para respaldo o para otra máquina
