@@ -292,12 +292,13 @@ int scoreAsset(const QString &name, int major)
 		if (n.contains(QLatin1String(bad)))
 			return -1;
 	}
-	int score = 1;
+	// En centenas: lo de abajo (la versión de OBS para la que se compiló) solo desempata
+	int score = 100;
 	if (n.contains(QStringLiteral("windows")) || n.contains(QStringLiteral("win64")) ||
 	    n.contains(QStringLiteral("-win")) || n.contains(QStringLiteral("_win")))
-		score += 4;
+		score += 400;
 	if (n.contains(QStringLiteral("x64")))
-		score += 1;
+		score += 100;
 	// "obs28", "obs30-32": compilado para esas versiones de OBS
 	static const QRegularExpression obsTag(QStringLiteral("obs(\\d{2})(?:-(\\d{2}))?"));
 	const auto m = obsTag.match(n);
@@ -306,7 +307,8 @@ int scoreAsset(const QString &name, int major)
 		const int to = m.captured(2).isEmpty() ? from : m.captured(2).toInt();
 		if (from > major)
 			return -1;
-		score += major <= to ? 3 : -2; // uno viejo sirve solo si no hay otro
+		// El que cubre esta versión de OBS gana; si ninguno, el más nuevo de los anteriores (obs32 antes que obs28)
+		score += major <= to ? 300 : -200 + to;
 	}
 	return score;
 }
