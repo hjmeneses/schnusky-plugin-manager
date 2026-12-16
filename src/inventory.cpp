@@ -292,7 +292,8 @@ QString fileVersion(const QString &path, const QString &obsVersion)
 	const QString product = queryVersionString(block, lang, L"ProductName");
 	const QString company = queryVersionString(block, lang, L"CompanyName");
 	QString version = queryVersionString(block, lang, L"ProductVersion");
-	if (version.isEmpty())
+	// .NET deja "1.0.0+<commit>" si el autor no la define (xObsBrowserAutoRefresh 1.2); FileVersion sí es la real
+	if (version.isEmpty() || version.contains(QLatin1Char('+')))
 		version = queryVersionString(block, lang, L"FileVersion");
 
 	// Compilado dentro del árbol de OBS (jrDockie 1.5 decía "OBS Studio 32.0.1"): no es su versión
