@@ -68,7 +68,9 @@ Con un repo de GitHub: `GET /repos/{r}/releases` (sin autenticación, 60 peticio
 
 Revisado el 2026-12-16:
 
-- El foro **no** tiene RSS de recursos (`index.rss` responde "cannot be represented in this format") y su API XenForo pide clave (`no_api_key_in_request`). Por eso se lee el HTML de la página del recurso.
+- RSS: los recursos **no** tienen (`resources/…/index.rss`, `updates.rss` y el de cada hilo responden "cannot be represented in this format", con cualquier User-Agent). Sí lo tiene el subforo de discusión de plugins, `https://obsproject.com/forum/forums/plugins.35/index.rss`: los 20 hilos con actividad más reciente (un hilo por plugin; `pubDate` = última actividad, contenido = primer post, sin versión). Sirve como **señal de actividad**: si el hilo de un plugin instalado aparece ahí, se revisa su página antes de que toque. No da versiones: una respuesta de un usuario también lo sube (Tuna apareció el 2026-12-14 sin versión nueva).
+- La API XenForo del foro pide clave (`no_api_key_in_request`). Por eso la versión se lee del HTML de la página del recurso.
+- El foro también se queda atrás: Tuna dice v1.9.11 en el foro y 1.9.12 en GitHub (la instalada es 1.9.12). Con varias fuentes confirmadas se toma la versión más alta; una fuente más baja que la instalada nunca genera aviso.
 - El catálogo de StreamUP se queda atrás: dice jrDockie 0.2.7 cuando el foro ya está en 2.0. Por eso el foro también corrige al catálogo, no solo cubre lo que falta en él.
 - Cobertura con la instalación del usuario (141 módulos: 27 del núcleo, 18 nuestros, ~95 de terceros): 74 de terceros están en el catálogo, 21 no (Halsu AlphaTools/LensEffects, LiveVisionKit, ShaderFilter Plus, obs-auto-subtitle, urmuted, window-dock…). Esos van a `sources.json` una vez, a mano o desde la UI.
 
