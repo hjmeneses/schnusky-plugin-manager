@@ -920,14 +920,13 @@ void ManagerDialog::refresh(bool force)
 
 	fillPlugins();
 	fillProblems();
-	QString health = T("Tab.Health");
-	if (errors > 0 && warnings > 0)
-		health = T("Tab.HealthBoth").arg(errors).arg(warnings);
-	else if (errors > 0)
-		health = T("Tab.HealthErrors").arg(errors);
-	else if (warnings > 0)
-		health = T("Tab.HealthWarnings").arg(warnings);
-	tabs_->setTabText(1, health);
+	QStringList counts;
+	if (errors > 0)
+		counts << (errors == 1 ? T("Health.Error1") : T("Health.ErrorsN").arg(errors));
+	if (warnings > 0)
+		counts << (warnings == 1 ? T("Health.Warning1") : T("Health.WarningsN").arg(warnings));
+	tabs_->setTabText(1, counts.isEmpty() ? T("Tab.Health")
+					      : T("Tab.HealthCounts").arg(counts.join(QStringLiteral(" · "))));
 
 	// Primero lo que ya se sabía; la revisión llega después sin bloquear la ventana
 	fillResults();
@@ -1403,7 +1402,9 @@ void ManagerDialog::showDetails(int row)
 					.arg(rec.kind == QStringLiteral("msi")    ? QStringLiteral("MSI")
 					     : rec.kind == QStringLiteral("inno") ? QStringLiteral("Inno")
 										  : T("Details.InstallerOther"),
-					     QStringLiteral("%1 %2").arg(rec.name, rec.version).trimmed());
+					     rec.name.contains(rec.version)
+						     ? rec.name
+						     : QStringLiteral("%1 %2").arg(rec.name, rec.version).trimmed());
 		if (!recs.isEmpty())
 			addRow("Details.Installer", recs.join(QLatin1Char('\n')));
 	}

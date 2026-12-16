@@ -473,8 +473,19 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 				best = &c;
 		}
 
+		// Lo instalado va por delante de la fuente y coincide con el catálogo: dos fuentes que confirman
+		// esa versión (tuna 1.9.12 instalado y en el catálogo, foro en 1.9.11)
+		if (best && installed.valid() && catalogVersion.valid() && compare(installed, best->version) > 0 &&
+		    compare(installed, catalogVersion) == 0) {
+			found.append({catalogVersion, res.catalogVersion, cat.value(QStringLiteral("url")).toString(),
+				      LatestSource::Catalog});
+			best = &found.last();
+		}
+
 		if (best) {
-			res.latest = best->text;
+			// "v1.9.11" -> "1.9.11", como se muestra lo instalado
+			static const QRegularExpression vPrefix(QStringLiteral("^[vV](?=\\d)"));
+			res.latest = QString(best->text).remove(vPrefix);
 			res.latestUrl = best->url;
 			res.source = best->source;
 			if (!installed.valid())
