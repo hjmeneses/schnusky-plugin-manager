@@ -2,7 +2,7 @@
 
 *See which OBS plugins are out of date and keep them updated, without slowing OBS down at startup.*
 
-> **En construcción.** Todavía no hay release: el diseño completo está en [SPEC.md](SPEC.md).
+> El diseño completo está en [SPEC.md](SPEC.md).
 
 *[English below](#english)*
 
@@ -15,12 +15,22 @@ Plugin nativo para **OBS Studio** (C++ y Qt) que reúne lo que hoy hacen a media
 - **Salud de la instalación**: DLL duplicadas, plugins en formato legado, restos de versiones viejas y carpetas sueltas.
 - **Nada al arrancar**: solo revisa cuando abres Herramientas → Schnusky Plugin Manager, o una vez al día en segundo plano (se puede apagar).
 
+## Descarga e instalación
+
+Descarga el último [release](https://github.com/hjmeneses/schnusky-plugin-manager/releases/latest) (compilado para OBS 33):
+
+- **Windows:** con OBS cerrado, descomprime el `.zip` en `C:\ProgramData\obs-studio\plugins`.
+- **Ubuntu:** `sudo apt install ./schnusky-plugin-manager-<versión>-x86_64-linux-gnu.deb` (solo inventario y chequeo).
+- **macOS:** instala el `.pkg` (solo inventario y chequeo; compilado pero sin probar).
+
+Se abre en **Herramientas → Schnusky Plugin Manager**.
+
 ## Hitos
 
-1. Inventario y salud (sin red).
-2. Chequeo de versiones.
-3. Instalar y actualizar.
-4. Arreglos de salud.
+1. Inventario y salud (sin red). ✔
+2. Chequeo de versiones. ✔
+3. Instalar y actualizar. ✔
+4. Arreglos de salud (en curso).
 
 ## Licencia
 
@@ -30,7 +40,7 @@ GPL-2.0, como OBS Studio.
 
 ## English
 
-> **Under construction.** No release yet: the full design is in [SPEC.md](SPEC.md) (Spanish).
+> The full design is in [SPEC.md](SPEC.md) (Spanish).
 
 A native **OBS Studio** plugin (C++ and Qt) that combines what OBS's own plugin manager and StreamUP each do halfway:
 
@@ -40,6 +50,16 @@ A native **OBS Studio** plugin (C++ and Qt) that combines what OBS's own plugin 
 - **Install and update** with backup and rollback, applied when OBS closes and always in the OBS 32+ layout.
 - **Installation health**: duplicate DLLs, legacy-layout plugins, leftovers of old versions and stray folders.
 - **Nothing at startup**: it only checks when you open Tools → Schnusky Plugin Manager, or once a day in the background (can be turned off).
+
+## Download and install
+
+Get the latest [release](https://github.com/hjmeneses/schnusky-plugin-manager/releases/latest) (built for OBS 33):
+
+- **Windows:** with OBS closed, unzip the `.zip` into `C:\ProgramData\obs-studio\plugins`.
+- **Ubuntu:** `sudo apt install ./schnusky-plugin-manager-<version>-x86_64-linux-gnu.deb` (inventory and checks only).
+- **macOS:** install the `.pkg` (inventory and checks only; built but untested).
+
+Open it from **Tools → Schnusky Plugin Manager**.
 
 ## License
 
