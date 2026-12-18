@@ -55,6 +55,7 @@ private:
 	void startUpdate(const QString &module);
 	void startRollback(const QString &module);
 	void startUpdateAll();
+	void startFix(const QVector<spm::Problem> &list);
 	void continueBulk(const QString &finished, const QString &error);
 	QString nameOf(const QString &module) const;
 	QStringList updatable() const;

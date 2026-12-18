@@ -85,6 +85,8 @@ struct Inventory {
 	QVector<Problem> problems;
 	QString logPath; // log que se leyó, vacío si no se encontró
 	QString obsVersion;
+	QString obsPluginsDir;   // obs-plugins\64bit de la instalación de OBS (Windows)
+	QStringList pluginRoots; // carpetas plugins\ del formato nuevo (ProgramData, %APPDATA%)
 };
 
 // Junta todo; solo lectura y sin red. Se llama en el hilo de la UI al abrir el diálogo.

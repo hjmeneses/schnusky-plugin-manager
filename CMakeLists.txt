@@ -54,6 +54,7 @@ target_sources(
     src/store.cpp
     src/checker.cpp
     src/updater.cpp
+    src/health-fix.cpp
 )
 
 if(WIN32)

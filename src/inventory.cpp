@@ -429,6 +429,9 @@ Inventory collect()
 			loc.pluginRoots << QDir(root).absolutePath();
 	}
 #endif
+	inv.obsPluginsDir = nativePath(loc.obsPluginsDir);
+	for (const QString &root : loc.pluginRoots)
+		inv.pluginRoots << nativePath(root);
 
 	QSet<QString> known;
 	for (const ModuleInfo &m : loaded) {
@@ -489,8 +492,14 @@ Inventory collect()
 			const bool hasLegacy = QFileInfo::exists(legacyDll);
 
 			if (!hasRoot && !hasLegacy) {
-				inv.problems.append(
-					{ProblemKind::StrayFolder, module, {nativePath(d.absoluteFilePath())}, {}});
+				// Una DLL con otro nombre (libimage-reaction.dll en image-reaction\): OBS no la carga
+				const QStringList dlls =
+					QDir(d.absoluteFilePath())
+						.entryList({QStringLiteral("*") + kLibSuffix}, QDir::Files);
+				inv.problems.append({ProblemKind::StrayFolder,
+						     module,
+						     {nativePath(d.absoluteFilePath())},
+						     dlls.join(QStringLiteral(", "))});
 				continue;
 			}
 			if (hasRoot && hasLegacy) {

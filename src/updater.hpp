@@ -21,7 +21,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "inventory.hpp"
 
 #include <QDateTime>
+#include <QList>
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -92,6 +94,13 @@ public:
 	static QString cannotUpdate(const UpdateRequest &req);
 	// Instaladores registrados en Windows para este plugin (SPEC.md, sección 9.5)
 	static QVector<InstallerRecord> installerRecords(const UpdateRequest &req);
+	// Agrega al trabajo quitar el registro de esos instaladores (y msiexec /x si msi es false)
+	static void appendInstallerCleanup(const UpdateRequest &req, QList<QPair<QString, QString>> &job, bool msi);
+	// Para los arreglos de salud (hito 4): mismo staging y mismo aplicador
+	static bool writeJobFile(const QString &module, const QList<QPair<QString, QString>> &fields, QString *error);
+	static QString pluginsRootDir();
+	// fix.txt del respaldo: "clean" o "move" si lo hizo un arreglo de salud
+	static QString backupFix(const Backup &backup);
 
 	// Busca el asset (en un hilo); luego resolved() o failed()
 	bool resolve(const UpdateRequest &req);
@@ -101,6 +110,7 @@ public:
 
 	QStringList pendingModules() const;
 	QString pendingVersion(const QString &module) const;
+	QString pendingType(const QString &module) const; // update, msi, rollback, move, clean
 	void cancelPending(const QString &module);
 
 	QVector<Backup> backups(const QString &module) const;

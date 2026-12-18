@@ -18,11 +18,13 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "manager-dialog.hpp"
 #include "checker.hpp"
+#include "health-fix.hpp"
 #include "store.hpp"
 #include "updater.hpp"
 
 #include <obs-module.h>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QDate>
 #include <QDateTime>
@@ -140,13 +142,67 @@ ProblemText describe(const Problem &p)
 	case ProblemKind::ProgramFiles:
 		return {T("Problem.ProgramFiles"), first, T("Problem.ProgramFiles.Fix")};
 	case ProblemKind::StrayFolder:
-		return {T("Problem.StrayFolder"), first, T("Problem.StrayFolder.Fix")};
+		return {T("Problem.StrayFolder"),
+			p.detail.isEmpty() ? first : T("Problem.StrayFolder.Dll").arg(first, p.detail),
+			T("Problem.StrayFolder.Fix")};
 	case ProblemKind::FailedToLoad:
 		return {T("Problem.Failed"), p.detail.isEmpty() ? first : p.detail, T("Problem.Failed.Fix")};
 	case ProblemKind::NoManifest:
 		break;
 	}
 	return {T("Problem.NoManifest"), T("Problem.NoManifest.Detail"), T("Problem.NoManifest.Fix")};
+}
+
+QString fixErrorText(const FixPlan &plan)
+{
+	switch (plan.error) {
+	case FixError::Pending:
+		return T("Fix.Cannot.Pending");
+	case FixError::Msi:
+		return T("Fix.Cannot.Msi");
+	case FixError::Missing:
+		return T("Fix.Cannot.Missing").arg(plan.errorDetail);
+	case FixError::NotSupported:
+	case FixError::None:
+		break;
+	}
+	return T("Fix.Cannot.NotSupported");
+}
+
+// Lo que va a pasar con un arreglo, para la confirmación
+QString planText(const FixPlan &plan)
+{
+	QStringList parts;
+	if (plan.type == QStringLiteral("move")) {
+		parts << T("Fix.Confirm.Move").arg(plan.name, plan.target);
+		parts << T("Fix.Confirm.Moves").arg(plan.moved.join(QStringLiteral(", ")));
+		if (!plan.shared.isEmpty())
+			parts << T("Fix.Confirm.Shared").arg(plan.shared.join(QStringLiteral(", ")));
+		if (!plan.installers.isEmpty())
+			parts << T("Fix.Confirm.Unregister").arg(plan.installers.join(QStringLiteral(", ")));
+		if (!plan.installerNote.isEmpty())
+			parts << T("Fix.Note.Installer").arg(plan.installerNote);
+	} else {
+		parts << T("Fix.Confirm.Clean").arg(plan.name, plan.removes.join(QLatin1Char('\n')));
+		if (!plan.strayDlls.isEmpty())
+			parts << T("Fix.Note.StrayDll").arg(plan.strayDlls);
+	}
+	if (plan.admin)
+		parts << T("Fix.Confirm.Admin");
+	parts << (plan.problem.kind == ProblemKind::StrayFolder ? T("Fix.Confirm.BackupRescue")
+								: T("Fix.Confirm.Backup"));
+	return parts.join(QStringLiteral("\n\n"));
+}
+
+// "Volver a 1.2.0", "1.2.0 (antes de moverlo)" o "lo que se quitó"
+QString backupLabel(const Backup &b)
+{
+	const QString fix = UpdateService::backupFix(b);
+	if (fix == QStringLiteral("move"))
+		return T("Backup.BeforeMove").arg(b.version);
+	if (fix == QStringLiteral("clean"))
+		return T("Backup.Clean");
+	return b.version;
 }
 
 QTableWidget *makeTable(const QStringList &headers, QWidget *parent)
@@ -380,7 +436,7 @@ QString link(const QString &url)
 // Columnas de la tabla de plugins; lo demás está en los detalles (el ojo)
 enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColMore };
 // Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
-enum ProblemColumn { PColProblem, PColDetail, PColFix };
+enum ProblemColumn { PColProblem, PColDetail, PColFix, PColAction };
 
 constexpr int RoleBinary = Qt::UserRole;
 constexpr int RoleCore = Qt::UserRole + 1;
@@ -434,12 +490,14 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	connect(plugins_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) { showMenu(p); });
 
 	problems_ = new QTreeWidget(this);
-	problems_->setColumnCount(3);
-	problems_->setHeaderLabels({T("Col.Problem"), T("Col.Detail"), T("Col.Fix")});
+	problems_->setColumnCount(4);
+	problems_->setHeaderLabels({T("Col.Problem"), T("Col.Detail"), T("Col.Fix"), QString()});
 	problems_->setAlternatingRowColors(true);
 	problems_->setUniformRowHeights(true);
 	problems_->setSelectionMode(QAbstractItemView::SingleSelection);
-	problems_->header()->setStretchLastSection(true);
+	problems_->header()->setStretchLastSection(false);
+	problems_->header()->setSectionResizeMode(PColFix, QHeaderView::Stretch);
+	problems_->header()->setSectionResizeMode(PColAction, QHeaderView::ResizeToContents);
 	// Las columnas se miden con lo visible: al abrir un grupo se vuelven a medir
 	connect(problems_, &QTreeWidget::itemExpanded, this, [this] {
 		problems_->resizeColumnToContents(PColProblem);
@@ -872,8 +930,10 @@ void ManagerDialog::startRollback(const QString &module)
 		if (p.module != module)
 			continue;
 		const Backup &b = list.first();
+		const bool clean = UpdateService::backupFix(b) == QStringLiteral("clean");
 		if (QMessageBox::question(this, T("Rollback.Title"),
-					  T("Rollback.Text").arg(nameOf(module), p.version, b.version),
+					  clean ? T("Rollback.TextClean").arg(nameOf(module))
+						: T("Rollback.Text").arg(nameOf(module), p.version, backupLabel(b)),
 					  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
 			return;
 		const UpdateRequest req{p.module,  p.displayName, QString(),  b.version,
@@ -939,6 +999,10 @@ void ManagerDialog::refresh(bool force)
 			allOk = allOk && a.ok;
 			if (!a.ok)
 				parts << T("Applied.Fail").arg(name, a.version, a.message);
+			else if (a.type == QStringLiteral("move"))
+				parts << T("Applied.Move").arg(name);
+			else if (a.type == QStringLiteral("clean"))
+				parts << T("Applied.Clean").arg(name);
 			else
 				parts << (a.type == QStringLiteral("rollback") ? T("Applied.Rollback")
 									       : T("Applied.Update"))
@@ -1065,6 +1129,18 @@ void ManagerDialog::fillProblems()
 {
 	problems_->clear();
 	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
+	const QStringList pending = UpdateService::instance()->pendingModules();
+	auto actionCell = [this](QTreeWidgetItem *it, QWidget *content) {
+		auto *cell = new QWidget;
+		auto *lay = new QHBoxLayout(cell);
+		lay->setContentsMargins(4, 1, 4, 1);
+		lay->setSpacing(8);
+		lay->addWidget(content);
+		lay->addStretch(1);
+		content->setParent(cell);
+		problems_->setItemWidget(it, PColAction, cell);
+		return lay;
+	};
 
 	// inventory_.problems ya viene ordenado por tipo
 	for (qsizetype i = 0; i < inventory_.problems.size();) {
@@ -1091,10 +1167,29 @@ void ManagerDialog::fillProblems()
 		bold.setBold(true);
 		group->setFont(PColProblem, bold);
 
+		QVector<Problem> toFix; // los del grupo que se pueden arreglar y no tienen nada pendiente
 		for (qsizetype k = i; k < end; ++k) {
 			const Problem &pr = inventory_.problems[k];
 			const ProblemText &t = texts[k - i];
 			auto *child = new QTreeWidgetItem(group);
+			if (fixable(kind)) {
+				if (pending.contains(pr.module, Qt::CaseInsensitive)) {
+					auto *lay = actionCell(child, new QLabel(T("Fix.PendingRow")));
+					auto *cancel = cellButton(T("Update.CancelShort"), nullptr);
+					const QString module = pr.module;
+					connect(cancel, &QPushButton::clicked, this, [this, module] {
+						UpdateService::instance()->cancelPending(module);
+						fillProblems();
+						fillResults();
+					});
+					lay->insertWidget(1, cancel);
+				} else {
+					toFix.append(pr);
+					auto *button = cellButton(T("Fix.Button"), nullptr);
+					connect(button, &QPushButton::clicked, this, [this, pr] { startFix({pr}); });
+					actionCell(child, button);
+				}
+			}
 			child->setText(PColProblem, pr.module);
 			child->setData(PColProblem, RoleBinary, pr.paths.value(0));
 			child->setText(PColDetail, t.detail);
@@ -1103,6 +1198,11 @@ void ManagerDialog::fillProblems()
 				child->setText(PColFix, t.fix);
 				child->setToolTip(PColFix, t.fix);
 			}
+		}
+		if (toFix.size() > 1) {
+			auto *all = cellButton(T("Fix.All").arg(toFix.size()), nullptr);
+			connect(all, &QPushButton::clicked, this, [this, toFix] { startFix(toFix); });
+			actionCell(group, all);
 		}
 		i = end;
 	}
@@ -1114,6 +1214,70 @@ void ManagerDialog::fillProblems()
 	problems_->resizeColumnToContents(PColProblem);
 	problems_->resizeColumnToContents(PColDetail);
 	problems_->setColumnWidth(PColDetail, qMin(problems_->columnWidth(PColDetail), 520));
+}
+
+// Hito 4: planear, confirmar y dejar en staging; el aplicador lo hace al cerrar OBS
+void ManagerDialog::startFix(const QVector<Problem> &list)
+{
+	QApplication::setOverrideCursor(Qt::WaitCursor);
+	const QVector<FixPlan> plans = planFixes(list, inventory_);
+	QApplication::restoreOverrideCursor();
+
+	QVector<FixPlan> ready;
+	QStringList skipped;
+	for (const FixPlan &p : plans) {
+		if (p.error == FixError::None)
+			ready.append(p);
+		else
+			skipped << QStringLiteral("%1: %2").arg(p.name, fixErrorText(p));
+	}
+	if (ready.isEmpty()) {
+		QMessageBox::information(this, T("Fix.Title"),
+					 T("Fix.Confirm.Skipped").arg(skipped.join(QLatin1Char('\n'))));
+		return;
+	}
+
+	QMessageBox box(QMessageBox::Question, T("Fix.Title"), QString(), QMessageBox::Yes | QMessageBox::Cancel, this);
+	box.setDefaultButton(QMessageBox::Yes);
+	if (ready.size() == 1) {
+		QString text = planText(ready.first());
+		if (!skipped.isEmpty())
+			text += QStringLiteral("\n\n") + T("Fix.Confirm.Skipped").arg(skipped.join(QLatin1Char('\n')));
+		box.setText(text);
+	} else {
+		bool admin = false;
+		QStringList names, details;
+		for (const FixPlan &p : ready) {
+			admin = admin || p.admin;
+			names << p.name;
+			details << QStringLiteral("— %1 —\n%2").arg(p.name, planText(p));
+		}
+		QStringList parts{T("Fix.Confirm.Bulk").arg(ready.size()).arg(names.join(QStringLiteral(", ")))};
+		if (admin)
+			parts << T("Fix.Confirm.Admin");
+		if (!skipped.isEmpty())
+			parts << T("Fix.Confirm.Skipped").arg(skipped.join(QLatin1Char('\n')));
+		parts << T("Fix.Confirm.BulkDetails");
+		box.setText(parts.join(QStringLiteral("\n\n")));
+		box.setDetailedText(details.join(QStringLiteral("\n\n")));
+	}
+	if (box.exec() != QMessageBox::Yes)
+		return;
+
+	QStringList errors;
+	int done = 0;
+	for (const FixPlan &p : ready) {
+		QString error;
+		if (scheduleFix(p, &error))
+			++done;
+		else
+			errors << QStringLiteral("%1: %2").arg(p.name, error);
+	}
+	fillProblems();
+	fillResults();
+	status_->setText(T("Fix.Prepared").arg(done));
+	if (!errors.isEmpty())
+		QMessageBox::warning(this, T("Fix.Title"), errors.join(QLatin1Char('\n')));
 }
 
 void ManagerDialog::fillResults()
@@ -1177,8 +1341,12 @@ void ManagerDialog::fillResults()
 			lay->setContentsMargins(4, 2, 4, 2);
 			lay->setSpacing(8);
 			if (isPending) {
+				const QString type = updates->pendingType(module);
 				auto *label =
-					new QLabel(T("Update.Pending").arg(updates->pendingVersion(module)), cell);
+					new QLabel(type == QStringLiteral("move") || type == QStringLiteral("clean")
+							   ? T("Fix.PendingRow")
+							   : T("Update.Pending").arg(updates->pendingVersion(module)),
+						   cell);
 				lay->addWidget(label);
 				auto *cancel = cellButton(T("Update.CancelShort"), cell);
 				connect(cancel, &QPushButton::clicked, this, [this, module] {
@@ -1290,7 +1458,7 @@ void ManagerDialog::showMenu(const QPoint &pos)
 			connect(upd, &QAction::triggered, this, [this, module] { startUpdate(module); });
 			const QVector<Backup> saved = updates->backups(module);
 			if (!saved.isEmpty()) {
-				connect(menu.addAction(T("Menu.Rollback").arg(saved.first().version)),
+				connect(menu.addAction(T("Menu.Rollback").arg(backupLabel(saved.first()))),
 					&QAction::triggered, this, [this, module] { startRollback(module); });
 			}
 		}

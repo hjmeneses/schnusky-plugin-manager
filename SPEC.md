@@ -96,6 +96,13 @@ Comparación de versiones: semver con prerelease; formatos de 1 a 4 números com
 | Sin manifest | módulo de terceros sin `data/manifest.json` | solo aviso |
 | Falló al cargar | línea `Failed to load module` del log | aviso con la causa del log |
 
+**Cómo se arregla (H4, 2026-12-18).** Cada arreglo es un trabajo más en `staging/<módulo>/job.txt` y lo aplica `schnusky-pm-apply.exe` al cerrar OBS, con el mismo respaldo, UAC y vuelta atrás que una actualización:
+
+- `move` (legado y Program Files): las líneas `copy=<origen>|<destino relativo>` arman el formato nuevo en `staging/<módulo>/ready` antes de tocar nada; si falta un origen o una copia falla, no se cambia nada. Luego se respalda y se aplica como una actualización.
+- `clean` (duplicado y carpeta suelta): solo se quita lo que sobra, respaldado. El respaldo lleva `fix.txt`; volver atrás de un `clean` devuelve lo quitado sin quitar el plugin bueno.
+- **Qué usa cada plugin de Program Files**: se busca el nombre de cada DLL de apoyo y carpeta de `obs-plugins\64bit` como palabra (ASCII y UTF-16) dentro de la DLL del plugin, y de forma transitiva en las DLL encontradas. Lo que usa solo él se mueve; lo que usan varios se copia y se queda. Lo que nadie usa no se toca. Una carpeta con su propia `<nombre>.dll` es un plugin mal puesto, no una dependencia.
+- No se mueve un plugin de Program Files instalado con MSI (una reparación lo volvería a poner): se ofrece actualizarlo o reinstalarlo. Si lo instaló Inno u otro, se quita su registro, respaldado.
+
 ## 9. Instalar y actualizar (Windows)
 
 1. **Elegir el archivo**: del release, el asset `*windows-x64*.zip` primero, luego `.msi`. Un `.exe` instalador solo se abre (nunca en silencio). Se muestran nombre, tamaño y SHA-256; si el archivo está firmado se muestra el firmante (Authenticode).
@@ -143,7 +150,7 @@ Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
 1. **H1 – Inventario y salud** (solo lectura): tabla, origen, versión instalada (sección 6), pestaña Salud. Sin red.
 2. **H2 – Chequeo de versiones**: GitHub + catálogo + foro, regla de segunda fuente, canales, caché/ETag, `sources.json` editable, exportar `plugins.json`.
 3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI, lista de archivos, modo rescate, importar `plugins.json`.
-4. **H4 – Arreglos de salud**: mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
+4. **H4 – Arreglos de salud** (hecho 2026-12-18): mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
 
 Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
 

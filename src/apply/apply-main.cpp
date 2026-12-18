@@ -100,6 +100,8 @@ struct Job {
 	std::map<std::string, std::string> kv;
 	std::vector<fs::path> removes;
 	std::vector<std::string> unregister; // claves de "Aplicaciones instaladas" que dejan de valer
+	// move (hito 4): qué se copia y a dónde, relativo a target. Se arma en job.dir/ready antes de tocar nada
+	std::vector<std::pair<fs::path, fs::path>> copies;
 
 	std::string get(const std::string &k) const
 	{
@@ -127,7 +129,13 @@ bool readJob(const fs::path &dir, Job &job)
 			job.removes.push_back(fs::path(widen(value)));
 		else if (key == "unregister")
 			job.unregister.push_back(value);
-		else
+		else if (key == "copy") {
+			// copy=<origen>|<destino relativo>; '|' no puede ir en una ruta de Windows
+			const size_t bar = value.find('|');
+			if (bar != std::string::npos)
+				job.copies.emplace_back(fs::path(widen(value.substr(0, bar))),
+							fs::path(widen(value.substr(bar + 1))));
+		} else
 			job.kv.emplace(key, value);
 	}
 	return !job.get("type").empty() && !job.get("module").empty() && !job.get("target").empty();
@@ -280,6 +288,11 @@ fs::path backupCurrent(const fs::path &backups, const Job &job)
 	}
 	std::ofstream version(dir / L"version.txt", std::ios::binary);
 	version << job.get("oldVersion") << '\n';
+	// Qué arreglo de salud lo hizo: "clean" se devuelve sin quitar lo que hay ahora
+	if (!job.get("fix").empty()) {
+		std::ofstream fix(dir / L"fix.txt", std::ios::binary);
+		fix << job.get("fix") << '\n';
+	}
 	return dir;
 }
 
@@ -361,6 +374,26 @@ Outcome runJob(const Job &job, const fs::path &backups)
 		return {false, "the downloaded installer is missing; nothing was changed"};
 	if (type == "rollback" && !fs::is_regular_file(fs::path(widen(job.get("backup"))) / L"restore.txt", check))
 		return {false, "the backup is missing; nothing was changed"};
+	// move: el formato nuevo se arma aparte con copias; si algo falta o no se copia, no se tocó nada
+	const fs::path ready = type == "move" ? job.dir / L"ready" : fs::path(widen(job.get("ready")));
+	if (type == "move") {
+		std::error_code ec;
+		fs::remove_all(ready, ec);
+		for (const auto &c : job.copies) {
+			if (!fs::exists(c.first, check) || c.second.is_absolute() || c.second.empty())
+				return {false,
+					"cannot move: missing " + narrow(c.first.wstring()) + "; nothing was changed"};
+		}
+		try {
+			for (const auto &c : job.copies)
+				copyAny(c.first, ready / c.second);
+		} catch (const std::exception &e) {
+			fs::remove_all(ready, ec);
+			return {false, std::string("copy failed: ") + e.what() + "; nothing was changed"};
+		}
+		if (!fs::is_regular_file(ready / widen(job.get("module") + ".dll"), check))
+			return {false, "the plugin DLL is missing from the move; nothing was changed"};
+	}
 	fs::path backup;
 	try {
 		backup = backupCurrent(backups, job);
@@ -388,14 +421,14 @@ Outcome runJob(const Job &job, const fs::path &backups)
 		} else {
 			for (const fs::path &p : job.removes)
 				fs::remove_all(p);
-			if (type == "update") {
+			if (type == "update" || type == "move") {
 				fs::remove_all(target, ec);
-				copyAny(widen(job.get("ready")), target);
+				copyAny(ready, target);
 			} else if (type == "rollback") {
 				const fs::path chosen = widen(job.get("backup"));
 				restoreBackup(chosen);
 				fs::remove_all(chosen, ec); // ya está en uso otra vez
-			} else if (type != "disable") {
+			} else if (type != "disable" && type != "clean") {
 				throw std::runtime_error("unknown job type " + type);
 			}
 		}
@@ -409,7 +442,8 @@ Outcome runJob(const Job &job, const fs::path &backups)
 	} catch (const std::exception &e) {
 		// Vuelta atrás: quitar lo nuevo y dejar lo que había
 		std::error_code ec;
-		if (type != "msi")
+		// clean no pone nada en target: ahí está el plugin bueno (una copia duplicada se quita de otro lado)
+		if (type != "msi" && type != "clean")
 			fs::remove_all(target, ec);
 		try {
 			restoreBackup(backup);
@@ -423,10 +457,14 @@ Outcome runJob(const Job &job, const fs::path &backups)
 	}
 
 	prune(backups / widen(job.get("module")));
-	if (type == "update" || type == "msi")
+	if (type == "update" || type == "msi" || type == "move")
 		recordInstalled(backups.parent_path(), job);
 	if (type == "disable")
 		return {true, "set aside; restore it from its backup"};
+	if (type == "clean")
+		return {true, "removed; it is kept in a backup"};
+	if (type == "move")
+		return {true, "moved to " + narrow(target.wstring())};
 	return {true, type == "rollback" ? "restored " + job.get("version") : "installed " + job.get("version")};
 }
 
@@ -545,6 +583,7 @@ struct RescueEntry {
 	fs::path folder; // carpeta del plugin en el formato nuevo, si la tiene
 	fs::path backup; // respaldo más reciente, si hay
 	std::string backupVersion;
+	std::string backupFix; // "clean": se devuelve sin quitar lo que hay ahora
 };
 
 struct Rescue {
@@ -585,6 +624,8 @@ void loadEntries(Rescue &r)
 		entry.backup = newest;
 		std::ifstream v(newest / L"version.txt");
 		std::getline(v, entry.backupVersion);
+		std::ifstream fix(newest / L"fix.txt");
+		std::getline(fix, entry.backupFix);
 	}
 	r.entries.clear();
 	for (auto &[m, entry] : byModule) {
@@ -651,7 +692,7 @@ void rescueAction(HWND hwnd, bool restore)
 	};
 	if (restore)
 		job.push_back({"backup", narrow(e->backup.wstring())});
-	if (!e->folder.empty())
+	if (!e->folder.empty() && !(restore && e->backupFix == "clean"))
 		job.push_back({"remove", narrow(e->folder.wstring())});
 	writeJob(r.staging, job, e->module);
 

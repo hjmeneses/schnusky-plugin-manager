@@ -753,26 +753,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			for (const QString &p : currentInstallPaths(req))
 				job.append({QStringLiteral("remove"), p});
 			// Instaladores viejos de este plugin: su registro deja de valer (sección 9.5)
-			for (const InstallerRecord &rec : installerRecords(req)) {
-				if (rec.kind == QStringLiteral("msi")) {
-					if (!msi) // un MSI reemplazado por zip se desinstala primero
-						job.append({QStringLiteral("msiuninstall"),
-							    rec.key.section(QLatin1Char('\\'), -1)});
-					continue;
-				}
-				job.append({QStringLiteral("unregister"), rec.key});
-				// unins###.exe/.dat de Inno en la carpeta de OBS: solo el de esta entrada
-				if (rec.kind == QStringLiteral("inno") &&
-				    rec.uninstaller.contains(QStringLiteral("obs-studio"), Qt::CaseInsensitive)) {
-					const QFileInfo exe(rec.uninstaller);
-					for (const QString &ext : {QStringLiteral(".exe"), QStringLiteral(".dat")}) {
-						const QString p =
-							QDir(exe.absolutePath()).filePath(exe.completeBaseName() + ext);
-						if (QFileInfo::exists(p))
-							job.append({QStringLiteral("remove"), native(p)});
-					}
-				}
-			}
+			appendInstallerCleanup(req, job, msi);
 			if (writeJob(req.module, job, &error)) {
 				QDir(extracted).removeRecursively();
 				if (!msi) // solo queda ready/ y job.txt; el MSI se queda en download/ para el aplicador
@@ -839,6 +820,51 @@ QVector<Backup> UpdateService::backups(const QString &module) const
 	return out;
 }
 
+void UpdateService::appendInstallerCleanup(const UpdateRequest &req, QList<QPair<QString, QString>> &job, bool msi)
+{
+	for (const InstallerRecord &rec : installerRecords(req)) {
+		if (rec.kind == QStringLiteral("msi")) {
+			if (!msi) // un MSI reemplazado por zip se desinstala primero
+				job.append({QStringLiteral("msiuninstall"), rec.key.section(QLatin1Char('\\'), -1)});
+			continue;
+		}
+		job.append({QStringLiteral("unregister"), rec.key});
+		// unins###.exe/.dat de Inno en la carpeta de OBS: solo el de esta entrada
+		if (rec.kind == QStringLiteral("inno") &&
+		    rec.uninstaller.contains(QStringLiteral("obs-studio"), Qt::CaseInsensitive)) {
+			const QFileInfo exe(rec.uninstaller);
+			for (const QString &ext : {QStringLiteral(".exe"), QStringLiteral(".dat")}) {
+				const QString p = QDir(exe.absolutePath()).filePath(exe.completeBaseName() + ext);
+				if (QFileInfo::exists(p))
+					job.append({QStringLiteral("remove"), native(p)});
+			}
+		}
+	}
+}
+
+bool UpdateService::writeJobFile(const QString &module, const QList<QPair<QString, QString>> &fields, QString *error)
+{
+	return writeJob(module, fields, error);
+}
+
+QString UpdateService::pluginsRootDir()
+{
+	return native(pluginsRoot());
+}
+
+QString UpdateService::pendingType(const QString &module) const
+{
+	return readJob(module).value(QStringLiteral("type"));
+}
+
+QString UpdateService::backupFix(const Backup &backup)
+{
+	QFile f(QDir(backup.dir).filePath(QStringLiteral("fix.txt")));
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+		return {};
+	return QString::fromUtf8(f.readLine()).trimmed();
+}
+
 bool UpdateService::scheduleRollback(const UpdateRequest &current, const Backup &backup, QString *error)
 {
 	QList<QPair<QString, QString>> job{
@@ -850,8 +876,11 @@ bool UpdateService::scheduleRollback(const UpdateRequest &current, const Backup 
 		{QStringLiteral("backup"), native(backup.dir)},
 		{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(current.module))},
 	};
-	for (const QString &p : currentInstallPaths(current))
-		job.append({QStringLiteral("remove"), p});
+	// Un respaldo de limpieza (copia duplicada, carpeta suelta) se devuelve junto a lo que hay, sin quitarlo
+	if (backupFix(backup) != QStringLiteral("clean")) {
+		for (const QString &p : currentInstallPaths(current))
+			job.append({QStringLiteral("remove"), p});
+	}
 	return writeJob(current.module, job, error);
 }
 
