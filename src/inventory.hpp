@@ -69,6 +69,7 @@ enum class ProblemKind {
 	Legacy,       // DLL en plugins\<m>\bin\64bit
 	ProgramFiles, // plugin de terceros en obs-plugins\64bit
 	StrayFolder,  // carpeta en plugins\ que no tiene la DLL de ningún módulo
+	OrphanDll,    // DLL o carpeta en obs-plugins\64bit que ningún plugin usa (solo en la ventana, se busca aparte)
 	FailedToLoad, // detail = causa
 	NoManifest,   // solo aviso
 };

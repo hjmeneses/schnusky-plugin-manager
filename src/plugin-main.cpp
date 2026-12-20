@@ -21,6 +21,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <plugin-support.h>
 
 #include "checker.hpp"
+#include "health-fix.hpp"
 #include "inventory.hpp"
 #include "manager-dialog.hpp"
 #include "store.hpp"
@@ -102,6 +103,7 @@ static void on_frontend_event(enum obs_frontend_event event, void *)
 	} else if (event == OBS_FRONTEND_EVENT_EXIT) {
 		// Que una revisión o descarga a medias no retrase el cierre
 		spm::CheckService::shutdown();
+		spm::stopOrphanScan();
 		serviceConnected = false;
 		spm::UpdateService::shutdown();
 		// Lo preparado se aplica cuando OBS termine de cerrar (SPEC.md, sección 9.4)
@@ -122,6 +124,7 @@ void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(on_frontend_event, nullptr);
 	spm::CheckService::shutdown();
+	spm::stopOrphanScan();
 	spm::UpdateService::shutdown();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

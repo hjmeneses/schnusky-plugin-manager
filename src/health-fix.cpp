@@ -19,11 +19,23 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "health-fix.hpp"
 #include "updater.hpp"
 
+#include <obs-module.h>
+#include <plugin-support.h>
+#include <util/platform.h>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QCoreApplication>
+#include <QDirIterator>
+#include <QLocale>
+#include <QPointer>
 #include <QSet>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
 
 namespace spm {
 
@@ -57,37 +69,65 @@ const Plugin *pluginOf(const Inventory &inv, const QString &module)
 	return nullptr;
 }
 
-// Lo que hay en obs-plugins\64bit además de los plugins: DLL de apoyo y carpetas. Qué plugin usa qué se
-// sabe buscando el nombre dentro de su DLL (tabla de importaciones, LoadLibrary, rutas armadas a mano), y
-// lo mismo dentro de cada DLL de apoyo encontrada
+// Lo que hay en obs-plugins\64bit además de los plugins: DLL de apoyo y carpetas. Qué usa cada plugin se sabe
+// de dos formas, en cadena desde su DLL:
+//   - la tabla de importaciones (normales y diferidas): exacta, Windows no carga el plugin sin ellas
+//   - el nombre como texto (LoadLibrary con un nombre armado, rutas a una carpeta): solo "posiblemente"
+// Cuentan todos los plugins, estén donde estén: uno de ProgramData también puede depender de algo de aquí
 struct ProgramFilesScan {
-	QString dir;
-	QHash<QString, QString> entries;    // nombre en minúsculas -> nombre real
-	QHash<QString, QStringList> uses;   // módulo en minúsculas -> lo que usa (minúsculas, sin repetir)
-	QHash<QString, int> users;          // entrada -> cuántos plugins de Program Files la usan
-	QHash<QString, QStringList> direct; // archivo -> nombres que contiene (caché)
-	QStringList names;                  // claves de entries
+	struct Refs {
+		QStringList imports; // DLL importadas (minúsculas)
+		QStringList text;    // entradas nombradas como texto (minúsculas)
+		bool module = false; // exporta obs_module_load: es un plugin
+	};
 
-	QStringList directOf(const QString &file)
+	QString dir;
+	QHash<QString, QString> entries;           // nombre en minúsculas -> nombre real
+	QHash<QString, QString> inFolder;          // DLL dentro de una carpeta-entrada -> la carpeta
+	QHash<QString, QHash<QString, bool>> uses; // módulo en minúsculas -> entrada -> ¿importada en cadena?
+	QHash<QString, int> users;                 // entrada -> cuántos plugins la usan
+	QHash<QString, Refs> cache;                // archivo -> lo que contiene
+	QStringList names;                         // lo que se busca como texto: claves de entries y sus alias
+	QHash<QString, QString> alias;             // turbojpeg -> turbojpeg.dll: LoadLibrary sin extensión
+	const std::atomic<bool> *stop = nullptr;
+
+	bool stopped() const { return stop && stop->load(); }
+
+	void setNames()
 	{
-		const auto it = direct.constFind(file);
-		if (it != direct.constEnd())
+		alias.clear();
+		for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+			if (!it.key().endsWith(QStringLiteral(".dll")))
+				continue;
+			const QString stem = it.key().chopped(4);
+			if (!stem.isEmpty() && !entries.contains(stem))
+				alias.insert(stem, it.key());
+		}
+		names = entries.keys() + alias.keys();
+	}
+
+	Refs refsOf(const QString &file)
+	{
+		const QString key = QDir::cleanPath(file).toLower();
+		const auto it = cache.constFind(key);
+		if (it != cache.constEnd())
 			return *it;
-		QStringList found;
+		Refs r;
 		QFile f(file);
 		if (f.open(QIODevice::ReadOnly)) {
 			const qint64 size = f.size();
-			if (uchar *mem = f.map(0, size)) {
-				found = referencedNames(QByteArray::fromRawData(reinterpret_cast<const char *>(mem),
-										qsizetype(size)),
-							names);
+			uchar *mem = f.map(0, size);
+			const QByteArray data =
+				mem ? QByteArray::fromRawData(reinterpret_cast<const char *>(mem), qsizetype(size))
+				    : f.readAll();
+			r.imports = importedDlls(data);
+			r.text = referencedNames(data, names);
+			r.module = data.contains("obs_module_load");
+			if (mem)
 				f.unmap(mem);
-			} else {
-				found = referencedNames(f.readAll(), names);
-			}
 		}
-		direct.insert(file, found);
-		return found;
+		cache.insert(key, r);
+		return r;
 	}
 
 	void build(const Inventory &inv)
@@ -96,11 +136,14 @@ struct ProgramFilesScan {
 		if (dir.isEmpty())
 			return;
 		QSet<QString> modules;
+		QList<QPair<QString, QString>> roots; // módulo en minúsculas, DLL
 		for (const Plugin &p : inv.plugins) {
-			if (p.origin == Origin::ProgramFiles)
-				modules.insert(p.module.toLower());
+			modules.insert(p.module.toLower());
+			if (!p.binaryPath.isEmpty() && QFileInfo::exists(p.binaryPath))
+				roots.append({p.module.toLower(), p.binaryPath});
 		}
 		const QFileInfoList list = QDir(dir).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+		QList<QFileInfo> folders;
 		for (const QFileInfo &fi : list) {
 			const QString lower = fi.fileName().toLower();
 			if (fi.isDir()) {
@@ -111,6 +154,7 @@ struct ProgramFilesScan {
 							      .filePath(fi.fileName() + QStringLiteral(".dll"))))
 					continue;
 				entries.insert(lower, fi.fileName());
+				folders.append(fi);
 				continue;
 			}
 			// Solo DLL de apoyo: el .pdb va con su DLL y lo demás no lo carga nadie
@@ -119,28 +163,65 @@ struct ProgramFilesScan {
 				continue;
 			entries.insert(lower, fi.fileName());
 		}
-		names = entries.keys();
+		setNames();
 
-		for (const QString &m : modules) {
-			QStringList all;
-			QStringList queue{QDir(dir).filePath(m + QStringLiteral(".dll"))};
+		// Un plugin que OBS no lista (no cargó y no está en el log) también es un plugin, no una DLL de apoyo
+		for (const QString &name : names) {
+			if (!name.endsWith(QStringLiteral(".dll")))
+				continue;
+			const QString file = QDir(dir).filePath(entries.value(name));
+			if (refsOf(file).module) {
+				entries.remove(name);
+				roots.append({QFileInfo(file).completeBaseName().toLower(), file});
+			}
+		}
+		setNames();
+		cache.clear(); // los textos se buscaron con la lista vieja
+		for (const QFileInfo &folder : folders) {
+			QDirIterator it(folder.absoluteFilePath(), {QStringLiteral("*.dll")}, QDir::Files,
+					QDirIterator::Subdirectories);
+			while (it.hasNext()) {
+				const QString inner = QFileInfo(it.next()).fileName().toLower();
+				if (!entries.contains(inner))
+					inFolder.insert(inner, folder.fileName().toLower());
+			}
+		}
+
+		for (const auto &root : roots) {
+			if (stopped())
+				return;
+			QHash<QString, bool> &got = uses[root.first];
+			QList<QPair<QString, bool>> queue{{root.second, true}};
+			auto mark = [&](const QString &name, bool strong) {
+				const auto it = got.constFind(name);
+				if (it != got.constEnd() && (*it || !strong))
+					return; // ya estaba, igual o más fuerte
+				got.insert(name, strong);
+				if (name.endsWith(QStringLiteral(".dll")))
+					queue.append({QDir(dir).filePath(entries.value(name)), strong});
+			};
 			while (!queue.isEmpty()) {
-				const QString file = queue.takeFirst();
-				for (const QString &name : directOf(file)) {
-					if (all.contains(name))
-						continue;
-					all << name;
-					if (name.endsWith(QStringLiteral(".dll")))
-						queue << QDir(dir).filePath(entries.value(name));
+				const auto [file, strong] = queue.takeFirst();
+				const Refs r = refsOf(file);
+				for (const QString &imp : r.imports) {
+					if (entries.contains(imp))
+						mark(imp, strong);
+					else if (inFolder.contains(imp))
+						mark(inFolder.value(imp), strong);
+				}
+				for (const QString &found : r.text) {
+					const QString name = alias.value(found, found);
+					if (entries.contains(name) && !r.imports.contains(name))
+						mark(name, false);
 				}
 			}
-			uses.insert(m, all);
-			for (const QString &name : all)
-				users[name] += 1;
+		}
+		for (auto it = uses.constBegin(); it != uses.constEnd(); ++it) {
+			for (auto n = it->constBegin(); n != it->constEnd(); ++n)
+				users[n.key()] += 1;
 		}
 	}
 };
-
 FixPlan basePlan(const Problem &pr, const Inventory &inv)
 {
 	FixPlan plan;
@@ -212,8 +293,11 @@ void planProgramFiles(FixPlan &plan, const Plugin &p, ProgramFilesScan &scan)
 	if (QFileInfo::exists(pdb))
 		moveFile(pdb, QFileInfo(pdb).fileName());
 
-	// Lo que usa: si es solo suyo se mueve; si lo usa otro plugin de Program Files, se copia y se queda
-	for (const QString &name : scan.uses.value(p.module.toLower())) {
+	// Lo que usa: se mueve si es solo suyo y lo importa (en cadena). Se copia y se queda si lo usa otro plugin,
+	// o si una DLL solo aparece como texto: puede ser una coincidencia ("density") y no se quita a ciegas
+	const QHash<QString, bool> uses = scan.uses.value(p.module.toLower());
+	for (auto use = uses.constBegin(); use != uses.constEnd(); ++use) {
+		const QString &name = use.key();
 		const QString real = scan.entries.value(name);
 		const QString path = QDir(scan.dir).filePath(real);
 		QStringList files{path};
@@ -223,7 +307,8 @@ void planProgramFiles(FixPlan &plan, const Plugin &p, ProgramFilesScan &scan)
 			if (QFileInfo::exists(depPdb))
 				files << depPdb;
 		}
-		const bool shared = scan.users.value(name) > 1;
+		const bool isDll = real.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive);
+		const bool shared = scan.users.value(name) > 1 || (isDll && !use.value());
 		for (const QString &f : files) {
 			plan.copies.append({native(f), QFileInfo(f).fileName()});
 			if (!shared)
@@ -309,7 +394,7 @@ bool fixable(ProblemKind kind)
 {
 #ifdef _WIN32
 	return kind == ProblemKind::Duplicate || kind == ProblemKind::Legacy || kind == ProblemKind::ProgramFiles ||
-	       kind == ProblemKind::StrayFolder;
+	       kind == ProblemKind::StrayFolder || kind == ProblemKind::OrphanDll;
 #else
 	Q_UNUSED(kind);
 	return false;
@@ -415,6 +500,31 @@ QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &in
 				plan.moved << plan.target;
 				plan.strayDlls = pr.detail;
 				break;
+			case ProblemKind::OrphanDll: {
+				// Se quita con su .pdb; queda en los respaldos (sin plugin dueño: se devuelve desde el rescate)
+				const QString path = native(pr.paths.value(0));
+				plan.type = QStringLiteral("clean");
+				plan.version = QStringLiteral("orphan");
+				plan.target = native(inv.obsPluginsDir);
+				plan.admin = true;
+				if (!QFileInfo::exists(path)) {
+					plan.error = FixError::Missing;
+					plan.errorDetail = path;
+					break;
+				}
+				plan.removes << path;
+				plan.moved << QFileInfo(path).fileName();
+				const QFileInfo fi(path);
+				if (fi.isFile()) {
+					const QString pdb = fi.absoluteDir().filePath(fi.completeBaseName() +
+										      QStringLiteral(".pdb"));
+					if (QFileInfo::exists(pdb)) {
+						plan.removes << native(pdb);
+						plan.moved << QFileInfo(pdb).fileName();
+					}
+				}
+				break;
+			}
 			default:
 				plan.error = FixError::NotSupported;
 				break;
@@ -456,6 +566,167 @@ bool scheduleFix(const FixPlan &plan, QString *error)
 		job.append({QStringLiteral("remove"), r});
 	job.append(plan.installerJob);
 	return UpdateService::writeJobFile(plan.module, job, error);
+}
+
+QStringList importedDlls(const QByteArray &data)
+{
+	QStringList out;
+	const auto *d = reinterpret_cast<const uchar *>(data.constData());
+	const qsizetype n = data.size();
+	auto u16 = [&](qsizetype o) -> quint32 {
+		return o >= 0 && o + 2 <= n ? quint32(d[o] | d[o + 1] << 8) : 0;
+	};
+	auto u32 = [&](qsizetype o) -> quint32 {
+		return o >= 0 && o + 4 <= n ? quint32(d[o]) | quint32(d[o + 1]) << 8 | quint32(d[o + 2]) << 16 |
+						      quint32(d[o + 3]) << 24
+					    : 0;
+	};
+	if (n < 0x40 || d[0] != 'M' || d[1] != 'Z')
+		return out;
+	const qsizetype pe = u32(0x3C);
+	if (pe <= 0 || pe + 24 > n || u32(pe) != 0x00004550) // "PE\0\0"
+		return out;
+	const quint32 sections = u16(pe + 6);
+	const qsizetype optSize = u16(pe + 20);
+	const qsizetype opt = pe + 24;
+	const quint32 magic = u16(opt);
+	if (magic != 0x10B && magic != 0x20B)
+		return out;
+	const qsizetype dirs = opt + (magic == 0x20B ? 112 : 96);
+	const quint32 dirCount = u32(opt + (magic == 0x20B ? 108 : 92));
+
+	struct Section {
+		quint32 va, size, raw;
+	};
+	QVector<Section> secs;
+	for (quint32 i = 0; i < sections && i < 96; ++i) {
+		const qsizetype s = opt + optSize + qsizetype(i) * 40;
+		if (s + 40 > n)
+			break;
+		secs.append({u32(s + 12), qMax(u32(s + 8), u32(s + 16)), u32(s + 20)});
+	}
+	auto offset = [&](quint32 rva) -> qsizetype {
+		for (const Section &s : secs) {
+			if (rva >= s.va && rva < s.va + s.size) {
+				const qsizetype o = qsizetype(rva - s.va) + s.raw;
+				return o < n ? o : -1;
+			}
+		}
+		return -1;
+	};
+	auto name = [&](quint32 rva) {
+		const qsizetype o = offset(rva);
+		if (o < 0)
+			return QString();
+		qsizetype e = o;
+		while (e < n && d[e] != 0 && e - o < 260)
+			++e;
+		return QString::fromLatin1(reinterpret_cast<const char *>(d + o), e - o).toLower();
+	};
+	auto add = [&](const QString &dll) {
+		if (!dll.isEmpty() && !out.contains(dll))
+			out << dll;
+	};
+	// Importaciones normales (directorio 1): descriptores de 20 bytes, el nombre en +12
+	if (dirCount > 1) {
+		qsizetype o = offset(u32(dirs + 8));
+		for (int i = 0; o >= 0 && o + 20 <= n && i < 4096; ++i, o += 20) {
+			const quint32 nameRva = u32(o + 12);
+			if (!nameRva)
+				break;
+			add(name(nameRva));
+		}
+	}
+	// Diferidas (directorio 13): descriptores de 32 bytes, el nombre en +4
+	if (dirCount > 13) {
+		qsizetype o = offset(u32(dirs + 13 * 8));
+		for (int i = 0; o >= 0 && o + 32 <= n && i < 4096; ++i, o += 32) {
+			const quint32 nameRva = u32(o + 4);
+			if (!nameRva)
+				break;
+			add(name(nameRva));
+		}
+	}
+	return out;
+}
+
+namespace {
+std::mutex orphanMutex;
+std::thread orphanWorker;
+std::atomic<bool> orphanStop{false};
+
+QVector<Problem> findOrphans(const Inventory &inv)
+{
+	ProgramFilesScan scan;
+	scan.stop = &orphanStop;
+	scan.build(inv);
+	QVector<Problem> out;
+	if (scan.stopped())
+		return out;
+	QStringList orphans;
+	for (auto it = scan.entries.constBegin(); it != scan.entries.constEnd(); ++it) {
+		if (scan.users.value(it.key()) == 0)
+			orphans << it.value();
+	}
+	orphans.sort(Qt::CaseInsensitive);
+	for (const QString &real : orphans) {
+		const QString path = native(QDir(scan.dir).filePath(real));
+		qint64 bytes = 0;
+		if (QFileInfo(path).isDir()) {
+			QDirIterator it(path, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+			while (it.hasNext())
+				bytes += QFileInfo(it.next()).size();
+		} else {
+			bytes = QFileInfo(path).size();
+		}
+		out.append({ProblemKind::OrphanDll, real, {path}, QLocale().formattedDataSize(bytes)});
+	}
+	return out;
+}
+} // namespace
+
+void findOrphansAsync(const Inventory &inv, QObject *receiver, std::function<void(QVector<Problem>)> done)
+{
+#ifdef _WIN32
+	std::lock_guard<std::mutex> lock(orphanMutex);
+	if (orphanWorker.joinable()) {
+		orphanStop = true;
+		orphanWorker.join();
+	}
+	orphanStop = false;
+	QPointer<QObject> guard(receiver);
+	orphanWorker = std::thread([inv, guard, done = std::move(done)]() {
+		const uint64_t start = os_gettime_ns();
+		QVector<Problem> found = findOrphans(inv);
+		if (orphanStop)
+			return;
+		QStringList list;
+		for (const Problem &p : found)
+			list << p.module + QStringLiteral(" (") + p.detail + QLatin1Char(')');
+		obs_log(LOG_INFO, "orphan scan: %d in %.1f s%s%s", int(found.size()),
+			double(os_gettime_ns() - start) / 1e9, found.isEmpty() ? "" : ": ",
+			list.join(QStringLiteral(", ")).toUtf8().constData());
+		QMetaObject::invokeMethod(
+			QCoreApplication::instance(),
+			[guard, done, found = std::move(found)]() {
+				if (guard && !orphanStop)
+					done(found);
+			},
+			Qt::QueuedConnection);
+	});
+#else
+	Q_UNUSED(inv);
+	Q_UNUSED(receiver);
+	Q_UNUSED(done);
+#endif
+}
+
+void stopOrphanScan()
+{
+	std::lock_guard<std::mutex> lock(orphanMutex);
+	orphanStop = true;
+	if (orphanWorker.joinable())
+		orphanWorker.join();
 }
 
 } // namespace spm

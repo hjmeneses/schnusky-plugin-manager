@@ -26,6 +26,10 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
+class QObject;
+
 namespace spm {
 
 // Hito 4 (SPEC.md, sección 8): arreglos de salud. Se preparan como un trabajo más en staging y los aplica
@@ -57,6 +61,12 @@ struct FixPlan {
 
 bool fixable(ProblemKind kind);
 
+// DLL y carpetas de obs-plugins\64bit que ningún plugin importa (tabla PE, en cadena) ni nombra como texto.
+// Lee cientos de MB: corre en su propio hilo y entrega el resultado a receiver en el hilo de Qt. Sin
+// resultado si receiver ya no existe o si se llamó a stopOrphanScan.
+void findOrphansAsync(const Inventory &inv, QObject *receiver, std::function<void(QVector<Problem>)> done);
+void stopOrphanScan(); // al cerrar OBS y al descargar el plugin
+
 // Varios a la vez: Program Files se lee una sola vez para saber qué usa cada plugin
 QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &inv);
 
@@ -65,5 +75,9 @@ bool scheduleFix(const FixPlan &plan, QString *error);
 // Expuesto para probarlo aparte: nombres (en minúsculas) de candidates que aparecen como palabra en data,
 // en ASCII o UTF-16LE. Una palabra es una racha de letras, números y . _ - +
 QStringList referencedNames(const QByteArray &data, const QStringList &candidates);
+
+// Expuesto para probarlo aparte: DLL que un PE importa (normales y diferidas), en minúsculas. Vacío si no
+// es un PE válido
+QStringList importedDlls(const QByteArray &data);
 
 } // namespace spm

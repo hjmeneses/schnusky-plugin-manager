@@ -24,6 +24,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <obs-module.h>
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QDate>
@@ -145,6 +147,8 @@ ProblemText describe(const Problem &p)
 		return {T("Problem.StrayFolder"),
 			p.detail.isEmpty() ? first : T("Problem.StrayFolder.Dll").arg(first, p.detail),
 			T("Problem.StrayFolder.Fix")};
+	case ProblemKind::OrphanDll:
+		return {T("Problem.Orphan"), T("Problem.Orphan.Detail").arg(first, p.detail), T("Problem.Orphan.Fix")};
 	case ProblemKind::FailedToLoad:
 		return {T("Problem.Failed"), p.detail.isEmpty() ? first : p.detail, T("Problem.Failed.Fix")};
 	case ProblemKind::NoManifest:
@@ -189,8 +193,9 @@ QString planText(const FixPlan &plan)
 	}
 	if (plan.admin)
 		parts << T("Fix.Confirm.Admin");
-	parts << (plan.problem.kind == ProblemKind::StrayFolder ? T("Fix.Confirm.BackupRescue")
-								: T("Fix.Confirm.Backup"));
+	const bool rescue = plan.problem.kind == ProblemKind::StrayFolder ||
+			    plan.problem.kind == ProblemKind::OrphanDll;
+	parts << (rescue ? T("Fix.Confirm.BackupRescue") : T("Fix.Confirm.Backup"));
 	return parts.join(QStringLiteral("\n\n"));
 }
 
@@ -947,6 +952,22 @@ void ManagerDialog::startRollback(const QString &module)
 	}
 }
 
+// "Salud (2 errores · 5 avisos)": errores es lo que no cargó; lo demás son avisos
+void ManagerDialog::updateHealthTab()
+{
+	int errors = 0;
+	for (const Problem &pr : inventory_.problems)
+		errors += pr.kind == ProblemKind::FailedToLoad;
+	const int warnings = int(inventory_.problems.size()) - errors;
+	QStringList counts;
+	if (errors > 0)
+		counts << (errors == 1 ? T("Health.Error1") : T("Health.ErrorsN").arg(errors));
+	if (warnings > 0)
+		counts << (warnings == 1 ? T("Health.Warning1") : T("Health.WarningsN").arg(warnings));
+	tabs_->setTabText(1, counts.isEmpty() ? T("Tab.Health")
+					      : T("Tab.HealthCounts").arg(counts.join(QStringLiteral(" · "))));
+}
+
 // Cada pestaña muestra solo sus controles
 void ManagerDialog::updateTabControls()
 {
@@ -969,7 +990,6 @@ void ManagerDialog::refresh(bool force)
 	int errors = 0;
 	for (const Problem &pr : inventory_.problems)
 		errors += pr.kind == ProblemKind::FailedToLoad;
-	const int warnings = int(inventory_.problems.size()) - errors;
 
 	QString text = T("Summary").arg(inventory_.obsVersion).arg(thirdParty);
 	if (errors > 0)
@@ -980,13 +1000,19 @@ void ManagerDialog::refresh(bool force)
 
 	fillPlugins();
 	fillProblems();
-	QStringList counts;
-	if (errors > 0)
-		counts << (errors == 1 ? T("Health.Error1") : T("Health.ErrorsN").arg(errors));
-	if (warnings > 0)
-		counts << (warnings == 1 ? T("Health.Warning1") : T("Health.WarningsN").arg(warnings));
-	tabs_->setTabText(1, counts.isEmpty() ? T("Tab.Health")
-					      : T("Tab.HealthCounts").arg(counts.join(QStringLiteral(" · "))));
+	updateHealthTab();
+
+	// Las DLL sin dueño en Program Files: hay que leer cientos de MB, así que llegan después
+	const int scan = ++orphanScan_;
+	findOrphansAsync(inventory_, this, [this, scan](const QVector<Problem> &found) {
+		if (scan != orphanScan_ || found.isEmpty())
+			return;
+		inventory_.problems += found;
+		std::stable_sort(inventory_.problems.begin(), inventory_.problems.end(),
+				 [](const Problem &a, const Problem &b) { return int(a.kind) < int(b.kind); });
+		fillProblems();
+		updateHealthTab();
+	});
 
 	// Primero lo que ya se sabía; la revisión llega después sin bloquear la ventana
 	fillResults();
