@@ -7,7 +7,7 @@ Estado: aprobada (2026-12-16). Hito 1 programado; ampliada el mismo día con el 
 Hoy el inventario y las actualizaciones de plugins de OBS se hacen a mano o con StreamUP:
 
 - El administrador de OBS 33 solo activa/desactiva; no sabe de versiones nuevas y muestra nombre/versión solo si el plugin trae `data/manifest.json`.
-- StreamUP (único uso: su chequeo de plugins) corre en **cada arranque**, lee el log completo **una vez por cada uno de los 176 plugins del catálogo**, y coincide con un hueco de 25–37 s tras "OBS finished loading" en los últimos 6 arranques. No detecta plugins fuera de su catálogo (ninguno de los nuestros) ni los que no escriben versión en el log.
+- StreamUP (único uso: su chequeo de plugins) corre en **cada arranque**, en su propio hilo: baja su catálogo y lee el log una vez. (Corrección 2026-12-20: aquí decía que leía el log una vez por plugin y que causaba el hueco de 25–37 s tras "OBS finished loading". La relectura por plugin solo ocurre en sus peticiones de websocket, y el hueco era Advanced Scene Switcher recargando símbolos en el hilo de la interfaz.) No detecta plugins fuera de su catálogo (ninguno de los nuestros) ni los que no escriben versión en el log.
 - Problemas reales encontrados a mano el 2026-12-16 que nadie avisa: DLL duplicadas (StreamUP, atkaudio), plugins en formato legado (`bin\64bit`), restos de versiones viejas en `Program Files`, carpetas `.bak` dentro de `plugins\`, plugins desactualizados (Background Removal 1.1.13, Live Background Removal Lite 3.6.0, jrDockie).
 
 ## 2. Objetivo
