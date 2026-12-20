@@ -174,8 +174,41 @@ bool canWriteIn(const fs::path &dir)
 	return true;
 }
 
-// ¿Se puede hacer todo sin UAC? Hace falta escribir donde se borra y donde se instala. MSI y el registro de
-// la máquina siempre piden administrador
+// Poder crear no es poder borrar: en ProgramData los usuarios crean archivos, pero no borran los que dejó un
+// instalador con administrador (dueño SYSTEM). Se abre cada uno pidiendo DELETE, sin borrarlo
+bool canDeleteOne(const fs::path &p, bool dir)
+{
+	HANDLE h = CreateFileW(p.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+			       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (dir ? FILE_FLAG_BACKUP_SEMANTICS : 0),
+			       nullptr);
+	if (h == INVALID_HANDLE_VALUE)
+		return GetLastError() != ERROR_ACCESS_DENIED;
+	CloseHandle(h);
+	return true;
+}
+
+bool canDeleteTree(const fs::path &root)
+{
+	std::error_code ec;
+	if (!fs::exists(root, ec))
+		return true;
+	const bool isDir = fs::is_directory(root, ec) && !fs::is_symlink(root, ec);
+	if (!canDeleteOne(root, isDir))
+		return false;
+	if (!isDir)
+		return true;
+	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+	     !ec && it != end; it.increment(ec)) {
+		std::error_code e;
+		const bool d = it->is_directory(e) && !it->is_symlink(e);
+		if (!canDeleteOne(it->path(), d))
+			return false;
+	}
+	return true;
+}
+
+// ¿Se puede hacer todo sin UAC? Hace falta escribir donde se borra y donde se instala, y poder borrar lo que
+// se quita o se reemplaza. MSI y el registro de la máquina siempre piden administrador
 bool canWriteAll(const std::vector<Job> &jobs)
 {
 	for (const Job &job : jobs) {
@@ -201,6 +234,13 @@ bool canWriteAll(const std::vector<Job> &jobs)
 			if (fs::exists(d, e) && !canWriteIn(d))
 				return false;
 		}
+		for (const fs::path &r : job.removes) {
+			if (!canDeleteTree(r))
+				return false;
+		}
+		const std::string type = job.get("type");
+		if ((type == "update" || type == "move" || type == "rollback") && !canDeleteTree(target))
+			return false;
 	}
 	return true;
 }
