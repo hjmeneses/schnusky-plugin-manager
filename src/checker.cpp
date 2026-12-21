@@ -37,11 +37,9 @@ namespace {
 
 const QString kCatalogUrl = QStringLiteral("https://api.streamup.tips/plugins");
 // Los 20 plugins del foro actualizados más recientemente, con su versión en el título (SPEC.md, sección 7)
-const QString kForumLatest =
-	QStringLiteral("https://obsproject.com/forum/resources/categories/obs-studio-plugins.6/?order=last_update");
+const QString kForumLatest = QStringLiteral("https://obsproject.com/forum/plugins/?order=last_update");
 // Los 20 publicados más recientemente (~1 mes), para la pestaña de nuevos (SPEC.md, sección 9c)
-const QString kForumNew =
-	QStringLiteral("https://obsproject.com/forum/resources/categories/obs-studio-plugins.6/?order=resource_date");
+const QString kForumNew = QStringLiteral("https://obsproject.com/forum/plugins/?order=resource_date");
 constexpr qint64 kNewDays = 30;
 constexpr qint64 kTtlSeconds = 24 * 60 * 60;
 constexpr qint64 kLatestTtlSeconds = 60 * 60;
@@ -284,7 +282,9 @@ bool parseForumNew(const QByteArray &body, QJsonObject &out)
 {
 	static const QRegularExpression title(
 		QStringLiteral(
-			"<div class=\"structItem-title\">\\s*<a href=\"(/forum/resources/[^\"/]+\\.(\\d+)/)\"[^>]*>"
+			// Algunos traen antes una etiqueta de prefijo (<a href="/forum/plugins/?prefix_id=..."
+			// class="labelLink">Semi-free</a>): se salta lo que haya dentro del div hasta el enlace del recurso
+			"<div class=\"structItem-title\">(?:(?!</div>).)*?<a href=\"(/forum/resources/[^\"/]+\\.(\\d+)/)\"[^>]*>"
 			"(.*?)</a>(?:\\s*<span class=\"u-muted\">([^<]*)</span>)?"),
 		QRegularExpression::DotMatchesEverythingOption);
 	static const QRegularExpression author(QStringLiteral("data-author=\"([^\"]*)\""));
