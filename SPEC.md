@@ -151,6 +151,8 @@ Pestaña **"Nuevos"**: lo publicado en el foro de OBS en los últimos 30 días q
    - **Qt5** con OBS 28 o más nuevo (es de antes del cambio a Qt6: no carga o se cae).
    - Compilado para un OBS **más viejo** no es motivo de rechazo: en el equipo del usuario (2026-12-21) cargan bien plugins desde 26.1 (27.2.4 es la más común, 20 plugins) hasta 33.0.
    - Si `obs_module_ver` no se puede leer (otro compilador: xObsBrowserAutoRefresh es .NET, 1 de 80), cuenta solo el nombre y el foro, y se dice.
+   - **Igual en GitHub**: un release suele traer varios artefactos (`obs27`, `obs28`, `obs30`, `obs32`, `obs33`…), y el nombre a veces no lo dice o lo dice mal. Se ordenan todos por puntaje (sección 9.1, el que cubre esta versión de OBS primero, luego el más nuevo de los anteriores) y se revisa el binario del elegido. **Si el binario no sirve, se prueba el siguiente** del mismo release, hasta 3 descargas. Si ninguno sirve, se avisa "este release no trae archivo para OBS X" y no se instala nada.
+   - **Descarga del foro que manda a GitHub**: hoy la redirección no se sigue (sección 9.8). Si apunta a `github.com/<dueño>/<repo>/releases…`, se resuelve como ese repo: se usa el release que corresponde a la versión del foro y se eligen sus artefactos como arriba. El repo queda en `sources.json` para las siguientes revisiones. Cualquier otro sitio sigue sin seguirse.
 3. **Instaladores `.exe`**: no se pueden revisar por dentro antes de correrlos. Se revisa el nombre y el foro antes; al siguiente arranque se revisan la DLL instalada y el log (`Failed to load`), y si no sirve se ofrece desinstalar.
 
 ## 10. Configuración y datos
