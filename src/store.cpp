@@ -92,6 +92,8 @@ Settings Settings::load()
 		s.ignored.insert(v.toString());
 	for (const QJsonValue v : obj.value(QStringLiteral("dismissedNew")).toArray())
 		s.dismissedNew.insert(v.toString());
+	for (const QJsonValue v : obj.value(QStringLiteral("storeOnlyNew")).toArray())
+		s.storeOnlyNew.insert(v.toString());
 	return s;
 }
 
@@ -113,6 +115,12 @@ void Settings::save() const
 	for (const QString &id : ids)
 		dismissed.append(id);
 	obj.insert(QStringLiteral("dismissedNew"), dismissed);
+	QJsonArray store;
+	QStringList storeIds(storeOnlyNew.cbegin(), storeOnlyNew.cend());
+	storeIds.sort();
+	for (const QString &id : storeIds)
+		store.append(id);
+	obj.insert(QStringLiteral("storeOnlyNew"), store);
 	writeJson("settings.json", obj);
 }
 

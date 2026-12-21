@@ -35,6 +35,7 @@ struct Settings {
 	QHash<QString, QString> channel; // módulo -> "beta" o "stable"; sin entrada = según la versión instalada
 	QSet<QString> ignored;           // módulos que no se revisan
 	QSet<QString> dismissedNew;      // recursos del foro marcados "No me interesa" en la pestaña de nuevos
+	QSet<QString> storeOnlyNew;      // recursos del foro cuya descarga lleva a la Microsoft Store
 
 	static Settings load();
 	void save() const;

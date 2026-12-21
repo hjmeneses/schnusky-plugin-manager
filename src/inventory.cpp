@@ -364,6 +364,15 @@ struct ModuleInfo {
 	bool core;
 };
 
+// Módulos de OBS que solo inician con la GPU de su marca
+bool hardwareEncoder(const QString &module)
+{
+	QString m = module.toLower();
+	if (m.endsWith(QStringLiteral(".dll")) || m.endsWith(QStringLiteral(".so")))
+		m = m.section(QLatin1Char('.'), 0, -2);
+	return m == QStringLiteral("enc-amf") || m == QStringLiteral("obs-qsv11") || m == QStringLiteral("obs-nvenc");
+}
+
 ModuleInfo describe(obs_module_t *mod)
 {
 	ModuleInfo info;
@@ -535,6 +544,12 @@ Inventory collect()
 		readManifest(p);
 		resolveVersion(p, log, inv.obsVersion);
 
+		// Los codificadores por hardware de OBS no inician sin su GPU: es normal, no un error
+		if (p.state == LoadState::Failed && hardwareEncoder(p.module)) {
+			p.origin = Origin::Core;
+			inv.problems.append({ProblemKind::NoHardware, p.module, {p.binaryPath}, p.failReason});
+			continue;
+		}
 		if (p.origin == Origin::Core)
 			continue;
 		if (p.origin == Origin::Legacy && !duplicated.contains(p.module.toLower()))

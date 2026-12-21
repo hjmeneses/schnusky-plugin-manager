@@ -71,6 +71,7 @@ enum class ProblemKind {
 	StrayFolder,  // carpeta en plugins\ que no tiene la DLL de ningún módulo
 	OrphanDll,    // DLL o carpeta en obs-plugins\64bit que ningún plugin usa (solo en la ventana, se busca aparte)
 	FailedToLoad, // detail = causa
+	NoHardware,   // codificador de OBS para una GPU que el equipo no tiene (enc-amf sin AMD); solo aviso
 	NoManifest,   // solo aviso
 };
 

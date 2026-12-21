@@ -151,6 +151,8 @@ ProblemText describe(const Problem &p)
 		return {T("Problem.Orphan"), T("Problem.Orphan.Detail").arg(first, p.detail), T("Problem.Orphan.Fix")};
 	case ProblemKind::FailedToLoad:
 		return {T("Problem.Failed"), p.detail.isEmpty() ? first : p.detail, T("Problem.Failed.Fix")};
+	case ProblemKind::NoHardware:
+		return {T("Problem.NoHardware"), p.detail.isEmpty() ? first : p.detail, T("Problem.NoManifest.Fix")};
 	case ProblemKind::NoManifest:
 		break;
 	}
@@ -721,6 +723,13 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 			continueBulk(module, QString());
 	});
 	connect(updates, &UpdateService::failed, this, [this](const QString &module, const QString &message) {
+		// Un plugin nuevo que se instala desde la Microsoft Store: se recuerda para no volver a ofrecer Instalar
+		if (module.startsWith(QStringLiteral("forum-")) && message == T("Update.Error.ForumStore")) {
+			Settings s = Settings::load();
+			s.storeOnlyNew.insert(module.mid(6));
+			s.save();
+			fillNew();
+		}
 		fillResults();
 		updateStatus();
 		if (bulkRunning_)
@@ -1104,15 +1113,21 @@ void ManagerDialog::fillNew()
 		QStringList notes;
 		const int needs = n.minObs.section(QLatin1Char('.'), 0, 0).toInt();
 		const bool tooNew = needs > obsMajorNow;
+		// Ya se intentó y la descarga lleva a la Microsoft Store: no hay nada que instalar desde aquí
+		const bool storeOnly = settings.storeOnlyNew.contains(n.id);
 		if (tooNew)
 			notes << T("New.NeedsObs").arg(n.minObs);
+		if (storeOnly)
+			notes << T("New.StoreOnly");
 		if (n.source.isEmpty())
 			notes << T("New.NoSource");
 		if (n.downloads < 100)
 			notes << T("New.FewDownloads");
 		const qint64 days = n.published.daysTo(QDateTime::currentDateTimeUtc());
 		if (days < 7)
-			notes << (days <= 0 ? T("New.RecentToday") : T("New.Recent").arg(days));
+			notes << (days <= 0   ? T("New.RecentToday")
+				  : days == 1 ? T("New.RecentYesterday")
+					      : T("New.Recent").arg(days));
 		newPlugins_->setItem(row, NColNotes, new QTableWidgetItem(notes.join(QStringLiteral(" · "))));
 
 		auto *cell = new QWidget;
@@ -1121,7 +1136,7 @@ void ManagerDialog::fillNew()
 		lay->setSpacing(6);
 		if (pendingIds.contains(n.id)) {
 			lay->addWidget(new QLabel(T("New.Pending"), cell));
-		} else {
+		} else if (!storeOnly) {
 			auto *install = cellButton(T("New.Install"), cell);
 			accentButton(install);
 			install->setEnabled(!tooNew && !updates->busy() && !bulkRunning_);
@@ -1294,7 +1309,7 @@ void ManagerDialog::fillPlugins()
 	// Módulos con algún problema que no sea solo la falta de manifest
 	QHash<QString, QStringList> flagged;
 	for (const Problem &pr : inventory_.problems) {
-		if (pr.kind != ProblemKind::NoManifest)
+		if (pr.kind != ProblemKind::NoManifest && pr.kind != ProblemKind::NoHardware)
 			flagged[pr.module.toLower()] << describe(pr).title;
 	}
 	const QIcon warning = style()->standardIcon(QStyle::SP_MessageBoxWarning);
@@ -1385,7 +1400,8 @@ void ManagerDialog::fillProblems()
 
 		auto *group = new QTreeWidgetItem(problems_);
 		group->setText(PColProblem, QStringLiteral("%1 (%2)").arg(texts.first().title).arg(end - i));
-		group->setIcon(PColProblem, kind == ProblemKind::NoManifest ? QIcon() : warning);
+		const bool notice = kind == ProblemKind::NoManifest || kind == ProblemKind::NoHardware;
+		group->setIcon(PColProblem, notice ? QIcon() : warning);
 		if (sameFix) {
 			group->setText(PColFix, texts.first().fix);
 			group->setToolTip(PColFix, texts.first().fix);

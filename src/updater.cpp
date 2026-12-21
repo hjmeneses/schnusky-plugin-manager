@@ -39,6 +39,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QSaveFile>
 #include <QSettings>
 #include <QTextStream>
+#include <QUrl>
 
 namespace spm {
 
@@ -593,6 +594,16 @@ static QString detectPluginModule(const QString &extracted, const QString &title
 	return {};
 }
 
+// La descarga del foro acabó en la Microsoft Store (Trackspin): eso se instala desde la Store
+static bool microsoftStorePage(const QString &url)
+{
+	const QUrl u(url);
+	const QString host = u.host().toLower();
+	return u.scheme() == QStringLiteral("ms-windows-store") || host == QStringLiteral("apps.microsoft.com") ||
+	       (host == QStringLiteral("www.microsoft.com") &&
+		u.path().contains(QStringLiteral("/store/"), Qt::CaseInsensitive));
+}
+
 // "https://github.com/owner/repo/releases/tag/v1" -> "owner/repo"; vacío si no es una página de un repo de GitHub
 static QString githubRepoOfPage(const QString &url)
 {
@@ -798,6 +809,10 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 			const HttpResponse r = httpDownload(f.url, archive, &cancel_, onProgress);
 			kind = f.msi ? QStringLiteral("msi") : QStringLiteral("zip");
+			if (!cancel_ && fromForum && microsoftStorePage(r.finalUrl)) {
+				error = text("Update.Error.ForumStore");
+				break;
+			}
 			if (!cancel_ && r.status == 200 && fromForum) {
 				kind = sniff(archive);
 				// El foro manda a una página de GitHub: se resuelve como ese repo, con sus archivos ordenados
