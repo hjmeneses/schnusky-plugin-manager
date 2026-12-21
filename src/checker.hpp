@@ -43,6 +43,7 @@ enum class UpdateStatus {
 	RateLimited, // GitHub sin cupo; se reintenta en la próxima revisión
 	Error,
 	Ignored,
+	NeedsNewerObs, // lo nuevo es solo para un OBS más nuevo que el que corre: se muestra, no se instala
 };
 
 enum class LatestSource { None, GitHub, Forum, Catalog };
@@ -58,6 +59,9 @@ struct CheckResult {
 	QString repo;        // owner/repo si se conoce
 	QString forumUrl;    // página del recurso si se conoce
 	QString note;        // error o detalle para el tooltip
+	// Una versión más nueva que latest que pide un OBS más nuevo (SPEC.md, sección 9c); vacío si no hay
+	QString newerVersion;
+	int newerObs = 0;
 
 	QJsonObject toJson() const;
 	static CheckResult fromJson(const QJsonObject &obj);

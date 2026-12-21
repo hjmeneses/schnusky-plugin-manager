@@ -17,6 +17,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
 #include "updater.hpp"
+#include "health-fix.hpp"
 #include "http.hpp"
 #include "store.hpp"
 #include "version.hpp"
@@ -380,28 +381,38 @@ QString sniff(const QString &path)
 	return {};
 }
 
-// Un recurso con varios archivos muestra una página para elegir: se toma el que mejor puntúa
-QString pickForumFile(const QString &page, const UpdateRequest &req, QString *name)
+QRegularExpressionMatch obsTagIn(const QString &lowerName)
+{
+	static const QRegularExpression obsTag(QStringLiteral("obs[-_ ]?(\\d{2})(?:-(\\d{2}))?(?!\\d)"));
+	return obsTag.match(lowerName);
+}
+
+// Un recurso con varios archivos muestra una página para elegir: todos los que sirven, el mejor primero
+QVector<AssetFile> rankForumFiles(const QString &page, const UpdateRequest &req, int *newerObs)
 {
 	// Cada archivo es un <li>: el enlace dice "Download" y el nombre va en el título que le sigue
 	static const QRegularExpression link(QStringLiteral(
 		"href=\"([^\"]*?/download\\?file=\\d+)\"[\\s\\S]*?class=\"contentRow-title\">([\\s\\S]*?)</h3>"));
 	static const QRegularExpression tags(QStringLiteral("<[^>]+>"));
-	QString best;
-	int bestScore = 0;
+	QVector<QPair<int, AssetFile>> scored;
 	for (auto it = link.globalMatch(page); it.hasNext();) {
 		const auto m = it.next();
-		const QString text = QString(m.captured(2)).remove(tags).simplified();
-		const int s = scoreAsset(text, obsMajor(), req.module, req.repo);
-		if (s > bestScore) {
-			bestScore = s;
-			best = QString(m.captured(1)).replace(QStringLiteral("&amp;"), QStringLiteral("&"));
-			*name = text;
-		}
+		AssetFile f;
+		f.name = QString(m.captured(2)).remove(tags).simplified();
+		f.url = QString(m.captured(1)).replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+		if (f.url.startsWith(QLatin1Char('/')))
+			f.url = QStringLiteral("https://obsproject.com") + f.url;
+		const int s = scoreAsset(f.name, obsMajor(), req.module, req.repo);
+		if (s > 0)
+			scored.append({s, f});
+		else if (newerObs && scoreAsset(f.name, 99, req.module, req.repo) > 0)
+			*newerObs = qMax(*newerObs, assetObsFrom(f.name));
 	}
-	if (best.startsWith(QLatin1Char('/')))
-		best = QStringLiteral("https://obsproject.com") + best;
-	return best;
+	std::stable_sort(scored.begin(), scored.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+	QVector<AssetFile> out;
+	for (const auto &s : scored)
+		out.append(s.second);
+	return out;
 }
 
 QString sha256Of(const QString &path)
@@ -440,8 +451,7 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 	if (n.contains(QStringLiteral("x64")))
 		score += 100;
 	// "obs28", "obs30-32": compilado para esas versiones de OBS
-	static const QRegularExpression obsTag(QStringLiteral("obs(\\d{2})(?:-(\\d{2}))?"));
-	const auto m = obsTag.match(n);
+	const auto m = obsTagIn(n);
 	if (m.hasMatch()) {
 		const int from = m.captured(1).toInt();
 		const int to = m.captured(2).isEmpty() ? from : m.captured(2).toInt();
@@ -459,6 +469,12 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 	if (isMsi)
 		score += 1000;
 	return score;
+}
+
+int assetObsFrom(const QString &name)
+{
+	const auto m = obsTagIn(name.toLower());
+	return m.hasMatch() ? m.captured(1).toInt() : 0;
 }
 
 UpdateService *UpdateService::instance()
@@ -571,8 +587,8 @@ bool UpdateService::resolve(const UpdateRequest &req)
 
 		Asset best;
 		QString error;
-		int bestScore = 0;
 		bool onlyInstallers = false;
+		QVector<QPair<int, AssetFile>> scored;
 		if (r.status != 200) {
 			error = r.status ? QStringLiteral("GitHub: HTTP %1").arg(r.status) : r.error;
 		} else {
@@ -603,22 +619,42 @@ bool UpdateService::resolve(const UpdateRequest &req)
 					if (lower.endsWith(QStringLiteral(".exe")) ||
 					    lower.endsWith(QStringLiteral(".msi")))
 						onlyInstallers = true;
-					if (s > bestScore) {
-						bestScore = s;
-						best.name = name;
-						best.url =
-							asset.value(QStringLiteral("browser_download_url")).toString();
-						best.size = qint64(asset.value(QStringLiteral("size")).toDouble());
-						best.msi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
-						QString digest = asset.value(QStringLiteral("digest")).toString();
-						best.sha256 = digest.startsWith(QStringLiteral("sha256:"))
-								      ? digest.mid(7)
-								      : QString();
+					if (s <= 0) {
+						// Solo para un OBS más nuevo: se dice, no se descarga (SPEC.md, sección 9c)
+						if (scoreAsset(name, 99, req.module, req.repo, preferMsi) > 0)
+							best.newerObs = qMax(best.newerObs, assetObsFrom(name));
+						continue;
 					}
+					AssetFile f;
+					f.name = name;
+					f.url = asset.value(QStringLiteral("browser_download_url")).toString();
+					f.size = qint64(asset.value(QStringLiteral("size")).toDouble());
+					f.msi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
+					const QString digest = asset.value(QStringLiteral("digest")).toString();
+					f.sha256 = digest.startsWith(QStringLiteral("sha256:")) ? digest.mid(7) : QString();
+					scored.append({s, f});
 				}
 				break;
 			}
-			if (best.url.isEmpty())
+			std::stable_sort(scored.begin(), scored.end(),
+					 [](const auto &a, const auto &b) { return a.first > b.first; });
+			for (qsizetype i = 0; i < scored.size(); ++i) {
+				const AssetFile &f = scored[i].second;
+				if (i == 0) {
+					best.name = f.name;
+					best.url = f.url;
+					best.size = f.size;
+					best.sha256 = f.sha256;
+					best.msi = f.msi;
+				} else if (best.alternatives.size() < 2) {
+					best.alternatives.append(f);
+				}
+			}
+			if (best.url.isEmpty() && best.newerObs)
+				error = QString::fromUtf8(obs_module_text("Update.Error.NewerObs"))
+						.arg(best.newerObs)
+						.arg(obsMajor());
+			else if (best.url.isEmpty())
 				error = QString::fromUtf8(obs_module_text(onlyInstallers ? "Update.Error.OnlyInstaller"
 											 : "Update.Error.NoAsset"));
 		}
@@ -652,12 +688,9 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		const QString downloads = QDir(dir).filePath(QStringLiteral("download"));
 		const QString extracted = QDir(dir).filePath(QStringLiteral("extract"));
 		const QString ready = QDir(dir).filePath(QStringLiteral("ready/") + req.module);
-		QDir().mkpath(downloads);
-		QDir().mkpath(extracted);
-		QString archive = QDir(downloads).filePath(asset.forum ? QStringLiteral("download.bin")
-								       : QFileInfo(asset.name).fileName());
-		QString assetName = asset.name;
-
+		QString archive;
+		QString assetName;
+		QString kind;
 		QString error;
 		auto fail = [&](const QString &message) {
 			error = message;
@@ -668,70 +701,121 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 				this, [this, m = req.module, done, total] { emit progress(m, done, total); },
 				Qt::QueuedConnection);
 		};
+		auto text = [](const char *key) { return QString::fromUtf8(obs_module_text(key)); };
 
-		HttpResponse r = httpDownload(asset.url, archive, &cancel_, onProgress);
-		QString kind = asset.msi ? QStringLiteral("msi") : QStringLiteral("zip");
-		if (!cancel_ && r.status == 200 && asset.forum) {
-			kind = sniff(archive);
-			if (kind == QStringLiteral("html")) {
-				QFile page(archive);
-				const QString chosen =
-					page.open(QIODevice::ReadOnly)
-						? pickForumFile(QString::fromUtf8(page.readAll()), req, &assetName)
-						: QString();
-				page.close();
-				kind.clear();
-				if (!chosen.isEmpty()) {
-					r = httpDownload(chosen, archive, &cancel_, onProgress);
-					if (r.status == 200)
-						kind = sniff(archive);
-				}
-			}
-			if (assetName.isEmpty())
-				assetName = QStringLiteral("%1 (%2)").arg(req.module, kind);
-			// msiexec y tar se fijan en la extensión
-			if (kind == QStringLiteral("msi") || kind == QStringLiteral("zip") ||
-			    kind == QStringLiteral("7z")) {
-				const QString named = QDir(downloads).filePath(req.module + QLatin1Char('.') + kind);
-				QFile::rename(archive, named);
-				archive = named;
-			}
-		}
+		// El elegido y, si su binario resulta ser para otro OBS, los siguientes del mismo release: hasta 3
+		// descargas (SPEC.md, sección 9c)
+		QVector<AssetFile> tries{{asset.name, asset.url, asset.size, asset.sha256, asset.msi}};
+		tries += asset.alternatives;
+		bool forumListed = false;
+		int newerObs = asset.newerObs;
+		QStringList rejected;
+		for (qsizetype i = 0; i < tries.size() && i < 3 && !cancel_; ++i) {
+			const AssetFile f = tries[i];
+			QDir(dir).removeRecursively();
+			QDir().mkpath(downloads);
+			QDir().mkpath(extracted);
+			archive = QDir(downloads).filePath(asset.forum ? QStringLiteral("download.bin")
+								       : QFileInfo(f.name).fileName());
+			assetName = f.name;
+			error.clear();
 
-		if (cancel_) {
-			fail(QStringLiteral("cancelled"));
-		} else if (r.status != 200) {
-			fail(r.status ? QStringLiteral("HTTP %1").arg(r.status) : r.error);
-		} else if (!asset.sha256.isEmpty() &&
-			   sha256Of(archive).compare(asset.sha256, Qt::CaseInsensitive) != 0) {
-			fail(QString::fromUtf8(obs_module_text("Update.Error.Checksum")));
-		} else if (kind == QStringLiteral("exe")) {
-			fail(QString::fromUtf8(obs_module_text("Update.Error.ForumInstaller")));
-		} else if (kind != QStringLiteral("zip") && kind != QStringLiteral("7z") &&
-			   kind != QStringLiteral("msi")) {
-			fail(QString::fromUtf8(obs_module_text("Update.Error.ForumNoFile")));
-		} else if (kind != QStringLiteral("msi")) {
-			QByteArray listing;
-			if (!runTar({QStringLiteral("-tf"), archive}, &listing, &error)) {
-				fail(error);
-			} else {
-				bool safe = true;
-				for (const QByteArray &line : listing.split('\n')) {
-					const QString entry = QString::fromUtf8(line).trimmed();
-					if (!entry.isEmpty() && !safeEntry(entry)) {
-						safe = false;
-						fail(QString::fromUtf8(obs_module_text("Update.Error.UnsafeArchive")) +
-						     entry);
-						break;
+			const HttpResponse r = httpDownload(f.url, archive, &cancel_, onProgress);
+			kind = f.msi ? QStringLiteral("msi") : QStringLiteral("zip");
+			if (!cancel_ && r.status == 200 && asset.forum) {
+				kind = sniff(archive);
+				// "Choose file…": se ordenan sus archivos y se empieza otra vez con esa lista
+				if (kind == QStringLiteral("html") && !forumListed) {
+					forumListed = true;
+					QFile page(archive);
+					const QVector<AssetFile> files =
+						page.open(QIODevice::ReadOnly)
+							? rankForumFiles(QString::fromUtf8(page.readAll()), req, &newerObs)
+							: QVector<AssetFile>();
+					page.close();
+					if (!files.isEmpty()) {
+						tries = files;
+						i = -1;
+						continue;
 					}
 				}
-				if (safe && !runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"), extracted},
-						    nullptr, &error))
-					fail(error);
-				else if (safe && !normalize(extracted, req.module, ready, &error))
-					fail(error);
+				if (kind == QStringLiteral("html"))
+					kind.clear();
+				if (assetName.isEmpty())
+					assetName = QStringLiteral("%1 (%2)").arg(req.module, kind);
+				// msiexec y tar se fijan en la extensión
+				if (kind == QStringLiteral("msi") || kind == QStringLiteral("zip") ||
+				    kind == QStringLiteral("7z")) {
+					const QString named =
+						QDir(downloads).filePath(req.module + QLatin1Char('.') + kind);
+					QFile::rename(archive, named);
+					archive = named;
+				}
 			}
+
+			if (cancel_) {
+				error = QStringLiteral("cancelled");
+			} else if (r.status != 200) {
+				error = r.status ? QStringLiteral("HTTP %1").arg(r.status) : r.error;
+			} else if (!f.sha256.isEmpty() &&
+				   sha256Of(archive).compare(f.sha256, Qt::CaseInsensitive) != 0) {
+				error = text("Update.Error.Checksum");
+			} else if (kind == QStringLiteral("exe")) {
+				error = text("Update.Error.ForumInstaller");
+			} else if (kind != QStringLiteral("zip") && kind != QStringLiteral("7z") &&
+				   kind != QStringLiteral("msi")) {
+				error = text("Update.Error.ForumNoFile");
+			} else if (kind != QStringLiteral("msi")) {
+				QByteArray listing;
+				if (runTar({QStringLiteral("-tf"), archive}, &listing, &error)) {
+					for (const QByteArray &line : listing.split('\n')) {
+						const QString entry = QString::fromUtf8(line).trimmed();
+						if (!entry.isEmpty() && !safeEntry(entry)) {
+							error = text("Update.Error.UnsafeArchive") + entry;
+							break;
+						}
+					}
+					if (error.isEmpty())
+						runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"), extracted},
+						       nullptr, &error);
+					if (error.isEmpty())
+						normalize(extracted, req.module, ready, &error);
+				}
+			}
+			if (!error.isEmpty())
+				break; // descarga o archivo roto: otro archivo no lo arregla
+
+			// Un MSI no se puede revisar por dentro antes de instalarlo: cuentan su nombre y el foro
+			if (kind == QStringLiteral("msi"))
+				break;
+			QFile dll(QDir(ready).filePath(req.module + QStringLiteral(".dll")));
+			const PluginBinary bin = dll.open(QIODevice::ReadOnly) ? inspectPluginBinary(dll.readAll())
+									      : PluginBinary();
+			dll.close();
+			const QString problem = pluginBinaryProblem(bin, obs_get_version());
+			if (problem.isEmpty()) {
+				obs_log(LOG_INFO, "update for %s: %s is built for OBS %s%s", req.module.toUtf8().constData(),
+					assetName.toUtf8().constData(),
+					bin.apiVersion ? bin.apiText().toUtf8().constData() : "(unknown)",
+					bin.qt6 ? " with Qt6" : "");
+				break;
+			}
+			if (problem == QStringLiteral("newer-obs")) {
+				newerObs = qMax(newerObs, bin.apiMajor());
+				error = text("Update.Error.BuiltForObs").arg(assetName).arg(bin.apiMajor()).arg(obsMajor());
+			} else {
+				error = text("Update.Error.BuiltForQt5").arg(assetName);
+			}
+			obs_log(LOG_WARNING, "update for %s: %s", req.module.toUtf8().constData(),
+				error.toUtf8().constData());
+			rejected << error;
 		}
+		if (!error.isEmpty() && rejected.size() > 1)
+			error = rejected.join(QLatin1Char('\n'));
+		if (!error.isEmpty() && !rejected.isEmpty() && newerObs > obsMajor())
+			error += QLatin1Char('\n') + text("Update.Error.NewerObs").arg(newerObs).arg(obsMajor());
+		if (!error.isEmpty())
+			fail(error);
 
 		if (error.isEmpty()) {
 			const bool msi = kind == QStringLiteral("msi");

@@ -80,4 +80,26 @@ QStringList referencedNames(const QByteArray &data, const QStringList &candidate
 // es un PE válido
 QStringList importedDlls(const QByteArray &data);
 
+// Para qué OBS se compiló un plugin, leído del binario sin cargarlo (SPEC.md, sección 9c)
+struct PluginBinary {
+	bool pe = false;
+	bool plugin = false;     // exporta obs_module_load
+	quint32 apiVersion = 0;  // LIBOBS_API_VER de obs_module_ver(); 0 si no se pudo leer
+	bool qt5 = false;
+	bool qt6 = false;
+	int apiMajor() const { return int(apiVersion >> 24); }
+	QString apiText() const
+	{
+		return apiVersion ? QStringLiteral("%1.%2.%3")
+					    .arg(apiVersion >> 24)
+					    .arg((apiVersion >> 16) & 0xff)
+					    .arg(apiVersion & 0xffff)
+				  : QString();
+	}
+};
+PluginBinary inspectPluginBinary(const QByteArray &data);
+// Vacío si sirve para esa versión de OBS; si no, "newer-obs" (compilado para un OBS más nuevo) o "qt5"
+// (de antes de OBS 28). Más viejo no es problema
+QString pluginBinaryProblem(const PluginBinary &bin, quint32 obsVersion);
+
 } // namespace spm

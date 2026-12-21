@@ -274,6 +274,8 @@ QString updateText(const CheckResult &r)
 		return T("Update.Error");
 	case UpdateStatus::Ignored:
 		return T("Update.Ignored");
+	case UpdateStatus::NeedsNewerObs:
+		return T("Update.NeedsNewerObs").arg(r.newerObs);
 	case UpdateStatus::NotChecked:
 		break;
 	}
@@ -1342,6 +1344,11 @@ void ManagerDialog::fillResults()
 		tip += QLatin1Char('\n') +
 		       T("Tip.Channel")
 			       .arg(r.channel == QStringLiteral("beta") ? T("Channel.Beta") : T("Channel.Stable"));
+		if (!r.newerVersion.isEmpty())
+			tip += QLatin1Char('\n') + T("Tip.NewerObs")
+							   .arg(r.newerVersion)
+							   .arg(r.newerObs)
+							   .arg(int(obs_get_version() >> 24));
 		if (!r.note.isEmpty())
 			tip += QLatin1Char('\n') + r.note;
 
@@ -1414,11 +1421,12 @@ void ManagerDialog::updateStatus(int done, int total)
 	}
 
 	// Solo lo instalado: un plugin quitado puede seguir en la caché de resultados
-	int updates = 0, unconfirmed = 0;
+	int updates = 0, unconfirmed = 0, needsObs = 0;
 	for (const Plugin &p : inventory_.plugins) {
 		const auto st = service->results().value(p.module).status;
 		updates += st == UpdateStatus::UpdateAvailable;
 		unconfirmed += st == UpdateStatus::Unconfirmed;
+		needsObs += st == UpdateStatus::NeedsNewerObs;
 	}
 	if (!service->lastCheck().isValid()) {
 		status_->setText(T("Status.Never"));
@@ -1431,6 +1439,8 @@ void ManagerDialog::updateStatus(int done, int total)
 							: T("Status.UpdatesN").arg(updates));
 	if (unconfirmed > 0)
 		text += QStringLiteral(" · ") + T("Status.Unconfirmed").arg(unconfirmed);
+	if (needsObs > 0)
+		text += QStringLiteral(" · ") + T("Status.NeedsNewerObs").arg(needsObs);
 	if (service->githubRemaining() >= 0)
 		text += QStringLiteral(" · ") + T("Status.GitHub").arg(service->githubRemaining());
 	status_->setText(text);

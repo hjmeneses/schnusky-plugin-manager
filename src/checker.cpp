@@ -18,6 +18,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "checker.hpp"
 #include "http.hpp"
+#include "updater.hpp"
 #include "version.hpp"
 
 #include <obs-module.h>
@@ -137,14 +138,42 @@ QJsonObject release(const QString &version, const QString &url)
 	return r;
 }
 
-// La más alta estable y la más alta de cualquier tipo, sin borradores
+int currentObsMajor()
+{
+	return int(obs_get_version() >> 24);
+}
+
+// Desde qué OBS sirve un release, por los nombres de sus archivos de Windows: 0 si alguno no lo dice (o no hay
+// ninguno), si no el menor "obsNN" (SPEC.md, sección 9c)
+int releaseMinObs(const QJsonObject &rel)
+{
+	int minObs = 0;
+	bool any = false;
+	for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
+		const QString name = a.toObject().value(QStringLiteral("name")).toString();
+		if (scoreAsset(name, 99, QString(), QString(), true) <= 0)
+			continue;
+		const int from = assetObsFrom(name);
+		if (from == 0)
+			return 0;
+		minObs = any ? qMin(minObs, from) : from;
+		any = true;
+	}
+	return minObs;
+}
+
+// La más alta estable y la más alta de cualquier tipo, sin borradores. Si la más alta pide un OBS más nuevo que
+// el que corre, también la más alta que sí sirve ("stableCompat", "betaCompat")
 bool parseReleases(const QByteArray &body, QJsonObject &out)
 {
 	const QJsonDocument doc = QJsonDocument::fromJson(body);
 	if (!doc.isArray())
 		return false;
-	Version bestStable, bestAny;
+	const int major = currentObsMajor();
+	Version bestStable, bestAny, compatStable, compatAny;
 	QString stableUrl, anyUrl, stableText, anyText;
+	int stableObs = 0, anyObs = 0;
+	QJsonObject compatStableRel, compatAnyRel;
 	for (const QJsonValue v : doc.array()) {
 		const QJsonObject r = v.toObject();
 		if (r.value(QStringLiteral("draft")).toBool())
@@ -163,21 +192,45 @@ bool parseReleases(const QByteArray &body, QJsonObject &out)
 		// "v1.2" o "Tuna 1.9.12" se muestran desde el primer número
 		static const QRegularExpression digit(QStringLiteral("\\d"));
 		const QString shown = text.mid(qMax(qsizetype(0), text.indexOf(digit)));
+		const int minObs = releaseMinObs(r);
 		if (compare(bestAny, ver) < 0) {
 			bestAny = ver;
 			anyUrl = url;
 			anyText = shown;
+			anyObs = minObs;
 		}
 		if (!pre && compare(bestStable, ver) < 0) {
 			bestStable = ver;
 			stableUrl = url;
 			stableText = shown;
+			stableObs = minObs;
+		}
+		if (minObs <= major) {
+			if (compare(compatAny, ver) < 0) {
+				compatAny = ver;
+				compatAnyRel = release(shown, url);
+			}
+			if (!pre && compare(compatStable, ver) < 0) {
+				compatStable = ver;
+				compatStableRel = release(shown, url);
+			}
 		}
 	}
+	auto withObs = [](QJsonObject rel, int minObs) {
+		if (minObs > 0)
+			rel.insert(QStringLiteral("minObs"), minObs);
+		return rel;
+	};
 	if (bestStable.valid())
-		out.insert(QStringLiteral("stable"), release(stableText, stableUrl));
+		out.insert(QStringLiteral("stable"), withObs(release(stableText, stableUrl), stableObs));
 	if (bestAny.valid())
-		out.insert(QStringLiteral("beta"), release(anyText, anyUrl));
+		out.insert(QStringLiteral("beta"), withObs(release(anyText, anyUrl), anyObs));
+	if (stableObs > major && compatStable.valid())
+		out.insert(QStringLiteral("stableCompat"), compatStableRel);
+	if (anyObs > major && compatAny.valid())
+		out.insert(QStringLiteral("betaCompat"), compatAnyRel);
+	// Calculado para este OBS: con otro, se vuelve a pedir
+	out.insert(QStringLiteral("forObs"), major);
 	return true;
 }
 
@@ -187,12 +240,20 @@ bool parseForumPage(const QByteArray &body, QJsonObject &out)
 	static const QRegularExpression h1(QStringLiteral("<h1 class=\"p-title-value\">(.*?)</h1>"),
 					   QRegularExpression::DotMatchesEverythingOption);
 	static const QRegularExpression muted(QStringLiteral("<span class=\"u-muted\">([^<]+)</span>"));
-	const auto m = h1.match(QString::fromUtf8(body));
+	// <dl><dt>Minimum OBS Studio Version</dt><dd>31.1.0</dd></dl>
+	static const QRegularExpression minObs(
+		QStringLiteral("<dt>\\s*Minimum OBS Studio Version\\s*</dt>\\s*<dd>\\s*(\\d+)(?:\\.\\d+)*\\s*</dd>"));
+	const QString html = QString::fromUtf8(body);
+	const auto m = h1.match(html);
 	if (!m.hasMatch())
 		return false;
 	const auto v = muted.match(m.captured(1));
 	if (v.hasMatch())
 		out.insert(QStringLiteral("version"), v.captured(1).trimmed());
+	const auto o = minObs.match(html);
+	if (o.hasMatch())
+		out.insert(QStringLiteral("minObs"), o.captured(1).toInt());
+	out.insert(QStringLiteral("forObs"), 1); // la página ya trae minObs (ver Fetcher::get)
 	return true;
 }
 
@@ -223,7 +284,14 @@ public:
 		Fetch f;
 		const QDateTime now = QDateTime::currentDateTimeUtc();
 		const auto cached = cache_.byUrl.constFind(url);
-		const bool haveCached = cached != cache_.byUrl.constEnd();
+		bool haveCached = cached != cache_.byUrl.constEnd();
+		// Lo guardado por una versión anterior (sin minObs) o para otro OBS se pide entero, sin ETag: un 304
+		// devolvería los datos viejos
+		if (haveCached && (parse == parseReleases || parse == parseForumPage)) {
+			const int forObs = cached->data.value(QStringLiteral("forObs")).toInt();
+			if (parse == parseReleases ? forObs != currentObsMajor() : forObs == 0)
+				haveCached = false;
+		}
 		if (haveCached && !force_ && !forceThis && cached->fetched.isValid() &&
 		    cached->fetched.secsTo(now) < ttl) {
 			f.ok = true;
@@ -319,6 +387,7 @@ struct Candidate {
 	QString text;
 	QString url;
 	LatestSource source;
+	int minObs = 0; // desde qué OBS sirve; 0 si no se sabe
 };
 
 } // namespace
@@ -338,6 +407,10 @@ QJsonObject CheckResult::toJson() const
 	o.insert(QStringLiteral("repo"), repo);
 	o.insert(QStringLiteral("forumUrl"), forumUrl);
 	o.insert(QStringLiteral("note"), note);
+	if (!newerVersion.isEmpty()) {
+		o.insert(QStringLiteral("newerVersion"), newerVersion);
+		o.insert(QStringLiteral("newerObs"), newerObs);
+	}
 	return o;
 }
 
@@ -354,6 +427,8 @@ CheckResult CheckResult::fromJson(const QJsonObject &o)
 	r.repo = o.value(QStringLiteral("repo")).toString();
 	r.forumUrl = o.value(QStringLiteral("forumUrl")).toString();
 	r.note = o.value(QStringLiteral("note")).toString();
+	r.newerVersion = o.value(QStringLiteral("newerVersion")).toString();
+	r.newerObs = o.value(QStringLiteral("newerObs")).toInt();
 	return r;
 }
 
@@ -420,6 +495,7 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		const Version catalogVersion = Version::parse(res.catalogVersion);
 
 		QVector<Candidate> found;
+		found.reserve(8); // best y newer apuntan adentro: que agregar el del catálogo no lo mueva
 		QStringList errors;
 		bool rateLimited = false;
 
@@ -434,10 +510,17 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 				f.ok = true;
 			}
 			forumVersion = Version::parse(text);
-			if (forumVersion.valid())
-				found.append({forumVersion, text, forum, LatestSource::Forum});
-			else if (!f.ok)
+			// Si sería una actualización, desde qué OBS sirve: lo dice la página del recurso (caché de 24 h)
+			if (forumVersion.valid() && installed.valid() && compare(installed, forumVersion) < 0 &&
+			    !f.data.contains(QStringLiteral("forObs")) && !cancel)
+				f = fetcher.get(forum, kTtlSeconds, false, parseForumPage);
+			if (forumVersion.valid()) {
+				Candidate c{forumVersion, text, forum, LatestSource::Forum};
+				c.minObs = f.data.value(QStringLiteral("minObs")).toInt();
+				found.append(c);
+			} else if (!f.ok) {
 				errors << QStringLiteral("forum: ") + f.error;
+			}
 		}
 
 		// GitHub: el repo propio o asignado siempre; el del catálogo solo si no hay foro, si se siguen betas,
@@ -459,19 +542,48 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 							.toObject();
 			const QString text = rel.value(QStringLiteral("version")).toString();
 			const Version v = Version::parse(text);
-			if (v.valid())
-				found.append(
-					{v, text, rel.value(QStringLiteral("url")).toString(), LatestSource::GitHub});
-			else if (!f.ok && !f.rateLimited)
+			if (v.valid()) {
+				Candidate c{v, text, rel.value(QStringLiteral("url")).toString(), LatestSource::GitHub};
+				c.minObs = rel.value(QStringLiteral("minObs")).toInt();
+				found.append(c);
+				// La más alta que sí sirve en este OBS, si la de arriba no
+				const QJsonObject compat =
+					f.data.value(res.channel == QStringLiteral("beta") ? QStringLiteral("betaCompat")
+											    : QStringLiteral("stableCompat"))
+						.toObject();
+				const QString ctext = compat.value(QStringLiteral("version")).toString();
+				const Version cv = Version::parse(ctext);
+				if (cv.valid())
+					found.append({cv, ctext, compat.value(QStringLiteral("url")).toString(),
+						      LatestSource::GitHub});
+			} else if (!f.ok && !f.rateLimited) {
 				errors << QStringLiteral("GitHub: ") + f.error;
+			}
 		}
 
-		// La más alta de las fuentes confirmadas (GitHub, foro)
+		// La más alta de las fuentes confirmadas (GitHub, foro) que sirve en este OBS. Una más alta que pide un
+		// OBS más nuevo se anota aparte: se muestra, no se instala (SPEC.md, sección 9c)
+		const int obsNow = currentObsMajor();
 		const Candidate *best = nullptr;
+		const Candidate *newer = nullptr;
 		for (const Candidate &c : found) {
-			if (!best || compare(best->version, c.version) < 0)
-				best = &c;
+			const Candidate *&slot = c.minObs > obsNow ? newer : best;
+			if (!slot || compare(slot->version, c.version) < 0)
+				slot = &c;
 		}
+		// La misma versión en otra fuente que no pide más (GitHub con un archivo sin "obsNN", foro con un
+		// mínimo viejo) gana: no es más nueva de verdad
+		if (newer && best && compare(newer->version, best->version) <= 0)
+			newer = nullptr;
+		if (newer && installed.valid() && compare(installed, newer->version) >= 0)
+			newer = nullptr; // ya la tiene
+		if (newer) {
+			static const QRegularExpression vPrefix(QStringLiteral("^[vV](?=\\d)"));
+			res.newerVersion = QString(newer->text).remove(vPrefix);
+			res.newerObs = newer->minObs;
+		}
+		const bool onlyNewer = newer && (!best || (installed.valid() && compare(installed, best->version) >= 0 &&
+							   compare(installed, newer->version) < 0));
 
 		// Lo instalado va por delante de la fuente y coincide con el catálogo: dos fuentes que confirman
 		// esa versión (tuna 1.9.12 instalado y en el catálogo, foro en 1.9.11)
@@ -482,7 +594,13 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 			best = &found.last();
 		}
 
-		if (best) {
+		if (onlyNewer) {
+			// Nada nuevo que sirva aquí: lo nuevo pide actualizar OBS
+			res.latest = res.newerVersion;
+			res.latestUrl = newer->url;
+			res.source = newer->source;
+			res.status = installed.valid() ? UpdateStatus::NeedsNewerObs : UpdateStatus::UnknownInstalled;
+		} else if (best) {
 			// "v1.9.11" -> "1.9.11", como se muestra lo instalado
 			static const QRegularExpression vPrefix(QStringLiteral("^[vV](?=\\d)"));
 			res.latest = QString(best->text).remove(vPrefix);

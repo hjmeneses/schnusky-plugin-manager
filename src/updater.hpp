@@ -37,6 +37,15 @@ namespace spm {
 // Hito 3a (SPEC.md, sección 9): actualizar desde un zip de GitHub Releases. Se descarga y se prepara con
 // OBS abierto; schnusky-pm-apply.exe lo aplica al cerrar OBS, con respaldo y vuelta atrás.
 
+// Otro archivo del mismo release, por si el elegido resulta ser para otra versión de OBS (SPEC.md, sección 9c)
+struct AssetFile {
+	QString name;
+	QString url;
+	qint64 size = 0;
+	QString sha256;
+	bool msi = false;
+};
+
 struct Asset {
 	QString name;
 	QString url;
@@ -45,7 +54,12 @@ struct Asset {
 	QString version; // la del release elegido (al importar se pide "la última")
 	bool msi = false;
 	bool forum = false; // del foro de OBS: el nombre y el tipo se saben al descargar
+	QVector<AssetFile> alternatives; // los siguientes por puntaje; se prueban si el binario no sirve
+	int newerObs = 0; // el release trae un archivo solo para este OBS (mayor que el que corre); 0 si no
 };
+
+// Para qué OBS dice el nombre que es: "obs30" -> 30, "obs28-32" -> 28; 0 si no lo dice
+int assetObsFrom(const QString &name);
 
 // Una entrada de "Aplicaciones instaladas" que corresponde a un plugin (instalador Inno, MSI u otro)
 struct InstallerRecord {

@@ -568,44 +568,50 @@ bool scheduleFix(const FixPlan &plan, QString *error)
 	return UpdateService::writeJobFile(plan.module, job, error);
 }
 
-QStringList importedDlls(const QByteArray &data)
-{
-	QStringList out;
-	const auto *d = reinterpret_cast<const uchar *>(data.constData());
-	const qsizetype n = data.size();
-	auto u16 = [&](qsizetype o) -> quint32 {
-		return o >= 0 && o + 2 <= n ? quint32(d[o] | d[o + 1] << 8) : 0;
-	};
-	auto u32 = [&](qsizetype o) -> quint32 {
+namespace {
+// Lectura de un PE en memoria, sin cargarlo: cabeceras, secciones y directorios
+class PeView {
+public:
+	explicit PeView(const QByteArray &data)
+		: d(reinterpret_cast<const uchar *>(data.constData())),
+		  n(data.size())
+	{
+		if (n < 0x40 || d[0] != 'M' || d[1] != 'Z')
+			return;
+		const qsizetype pe = u32(0x3C);
+		if (pe <= 0 || pe + 24 > n || u32(pe) != 0x00004550) // "PE\0\0"
+			return;
+		const quint32 sections = u16(pe + 6);
+		const qsizetype optSize = u16(pe + 20);
+		const qsizetype opt = pe + 24;
+		const quint32 magic = u16(opt);
+		if (magic != 0x10B && magic != 0x20B)
+			return;
+		dirs = opt + (magic == 0x20B ? 112 : 96);
+		dirCount = u32(opt + (magic == 0x20B ? 108 : 92));
+		for (quint32 i = 0; i < sections && i < 96; ++i) {
+			const qsizetype s = opt + optSize + qsizetype(i) * 40;
+			if (s + 40 > n)
+				break;
+			secs.append({u32(s + 12), qMax(u32(s + 8), u32(s + 16)), u32(s + 20)});
+		}
+		ok = true;
+	}
+
+	bool ok = false;
+
+	quint32 u16(qsizetype o) const { return o >= 0 && o + 2 <= n ? quint32(d[o] | d[o + 1] << 8) : 0; }
+	quint32 u32(qsizetype o) const
+	{
 		return o >= 0 && o + 4 <= n ? quint32(d[o]) | quint32(d[o + 1]) << 8 | quint32(d[o + 2]) << 16 |
 						      quint32(d[o + 3]) << 24
 					    : 0;
-	};
-	if (n < 0x40 || d[0] != 'M' || d[1] != 'Z')
-		return out;
-	const qsizetype pe = u32(0x3C);
-	if (pe <= 0 || pe + 24 > n || u32(pe) != 0x00004550) // "PE\0\0"
-		return out;
-	const quint32 sections = u16(pe + 6);
-	const qsizetype optSize = u16(pe + 20);
-	const qsizetype opt = pe + 24;
-	const quint32 magic = u16(opt);
-	if (magic != 0x10B && magic != 0x20B)
-		return out;
-	const qsizetype dirs = opt + (magic == 0x20B ? 112 : 96);
-	const quint32 dirCount = u32(opt + (magic == 0x20B ? 108 : 92));
-
-	struct Section {
-		quint32 va, size, raw;
-	};
-	QVector<Section> secs;
-	for (quint32 i = 0; i < sections && i < 96; ++i) {
-		const qsizetype s = opt + optSize + qsizetype(i) * 40;
-		if (s + 40 > n)
-			break;
-		secs.append({u32(s + 12), qMax(u32(s + 8), u32(s + 16)), u32(s + 20)});
 	}
-	auto offset = [&](quint32 rva) -> qsizetype {
+	uchar byte(qsizetype o) const { return o >= 0 && o < n ? d[o] : 0; }
+	qsizetype size() const { return n; }
+
+	qsizetype offset(quint32 rva) const
+	{
 		for (const Section &s : secs) {
 			if (rva >= s.va && rva < s.va + s.size) {
 				const qsizetype o = qsizetype(rva - s.va) + s.raw;
@@ -613,41 +619,125 @@ QStringList importedDlls(const QByteArray &data)
 			}
 		}
 		return -1;
-	};
-	auto name = [&](quint32 rva) {
+	}
+	// RVA del directorio i (0 exportaciones, 1 importaciones, 13 diferidas); 0 si no hay
+	quint32 dir(quint32 i) const { return ok && dirCount > i ? u32(dirs + qsizetype(i) * 8) : 0; }
+	QString name(quint32 rva) const
+	{
 		const qsizetype o = offset(rva);
 		if (o < 0)
 			return QString();
 		qsizetype e = o;
 		while (e < n && d[e] != 0 && e - o < 260)
 			++e;
-		return QString::fromLatin1(reinterpret_cast<const char *>(d + o), e - o).toLower();
+		return QString::fromLatin1(reinterpret_cast<const char *>(d + o), e - o);
+	}
+	// RVA de una función exportada por nombre; 0 si no está
+	quint32 exportRva(const QString &wanted) const
+	{
+		const qsizetype e = offset(dir(0));
+		if (e < 0)
+			return 0;
+		const quint32 count = qMin(u32(e + 24), quint32(65536));
+		const qsizetype funcs = offset(u32(e + 28));
+		const qsizetype names = offset(u32(e + 32));
+		const qsizetype ords = offset(u32(e + 36));
+		if (funcs < 0 || names < 0 || ords < 0)
+			return 0;
+		for (quint32 i = 0; i < count; ++i) {
+			if (name(u32(names + qsizetype(i) * 4)) == wanted)
+				return u32(funcs + qsizetype(u16(ords + qsizetype(i) * 2)) * 4);
+		}
+		return 0;
+	}
+
+private:
+	struct Section {
+		quint32 va, size, raw;
 	};
+	const uchar *d;
+	qsizetype n;
+	qsizetype dirs = 0;
+	quint32 dirCount = 0;
+	QVector<Section> secs;
+};
+} // namespace
+
+QStringList importedDlls(const QByteArray &data)
+{
+	QStringList out;
+	const PeView pe(data);
+	if (!pe.ok)
+		return out;
+	const qsizetype n = pe.size();
 	auto add = [&](const QString &dll) {
-		if (!dll.isEmpty() && !out.contains(dll))
-			out << dll;
+		const QString lower = dll.toLower();
+		if (!lower.isEmpty() && !out.contains(lower))
+			out << lower;
 	};
 	// Importaciones normales (directorio 1): descriptores de 20 bytes, el nombre en +12
-	if (dirCount > 1) {
-		qsizetype o = offset(u32(dirs + 8));
+	if (pe.dir(1)) {
+		qsizetype o = pe.offset(pe.dir(1));
 		for (int i = 0; o >= 0 && o + 20 <= n && i < 4096; ++i, o += 20) {
-			const quint32 nameRva = u32(o + 12);
+			const quint32 nameRva = pe.u32(o + 12);
 			if (!nameRva)
 				break;
-			add(name(nameRva));
+			add(pe.name(nameRva));
 		}
 	}
 	// Diferidas (directorio 13): descriptores de 32 bytes, el nombre en +4
-	if (dirCount > 13) {
-		qsizetype o = offset(u32(dirs + 13 * 8));
+	if (pe.dir(13)) {
+		qsizetype o = pe.offset(pe.dir(13));
 		for (int i = 0; o >= 0 && o + 32 <= n && i < 4096; ++i, o += 32) {
-			const quint32 nameRva = u32(o + 4);
+			const quint32 nameRva = pe.u32(o + 4);
 			if (!nameRva)
 				break;
-			add(name(nameRva));
+			add(pe.name(nameRva));
 		}
 	}
 	return out;
+}
+
+PluginBinary inspectPluginBinary(const QByteArray &data)
+{
+	PluginBinary out;
+	const PeView pe(data);
+	if (!pe.ok)
+		return out;
+	out.pe = true;
+	out.plugin = pe.exportRva(QStringLiteral("obs_module_load")) != 0;
+	// obs_module_ver() devuelve LIBOBS_API_VER: en MSVC "mov eax, imm32; ret", a veces tras un "jmp rel32" del
+	// enlazado incremental
+	quint32 rva = pe.exportRva(QStringLiteral("obs_module_ver"));
+	for (int hop = 0; rva && hop < 2; ++hop) {
+		const qsizetype o = pe.offset(rva);
+		if (o < 0)
+			break;
+		if (pe.byte(o) == 0xE9) {
+			rva = rva + 5 + pe.u32(o + 1);
+			continue;
+		}
+		if (pe.byte(o) == 0xB8 && pe.byte(o + 5) == 0xC3)
+			out.apiVersion = pe.u32(o + 1);
+		break;
+	}
+	for (const QString &dll : importedDlls(data)) {
+		if (dll.startsWith(QStringLiteral("qt5")))
+			out.qt5 = true;
+		else if (dll.startsWith(QStringLiteral("qt6")))
+			out.qt6 = true;
+	}
+	return out;
+}
+
+QString pluginBinaryProblem(const PluginBinary &bin, quint32 obsVersion)
+{
+	const int obsMajor = int(obsVersion >> 24);
+	if (bin.apiVersion && int(bin.apiVersion >> 24) > obsMajor)
+		return QStringLiteral("newer-obs");
+	if (bin.qt5 && obsMajor >= 28)
+		return QStringLiteral("qt5");
+	return {};
 }
 
 namespace {
