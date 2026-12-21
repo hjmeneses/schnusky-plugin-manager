@@ -553,16 +553,60 @@ void UpdateService::startWorker(std::function<void()> fn)
 	worker_ = std::thread(std::move(fn));
 }
 
+// Instalación nueva: el módulo es la DLL de 64 bits que exporta obs_module_load. Con varias, la que se parece al
+// nombre del recurso; si ninguna se distingue, error (no se adivina)
+static QString detectPluginModule(const QString &extracted, const QString &title, QString *error)
+{
+	QStringList found;
+	QDirIterator it(extracted, {QStringLiteral("*.dll")}, QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext()) {
+		const QString f = it.next();
+		if (f.contains(QStringLiteral("32bit"), Qt::CaseInsensitive) ||
+		    f.contains(QStringLiteral("x86/"), Qt::CaseInsensitive))
+			continue;
+		QFile file(f);
+		if (file.size() > 256 * 1024 * 1024 || !file.open(QIODevice::ReadOnly))
+			continue;
+		if (!inspectPluginBinary(file.readAll()).plugin)
+			continue;
+		const QString stem = QFileInfo(f).completeBaseName();
+		bool seen = false;
+		for (const QString &s : found)
+			seen = seen || s.compare(stem, Qt::CaseInsensitive) == 0;
+		if (!seen)
+			found << stem;
+	}
+	if (found.size() == 1)
+		return found.first();
+	if (found.isEmpty()) {
+		*error = QString::fromUtf8(obs_module_text("Update.Error.NoPluginDll"));
+		return {};
+	}
+	const QString want = plainName(title);
+	QStringList close;
+	for (const QString &s : found) {
+		const QString p = plainName(s);
+		if (p == want || p == QStringLiteral("obs") + want || QStringLiteral("obs") + p == want)
+			close << s;
+	}
+	if (close.size() == 1)
+		return close.first();
+	*error =
+		QString::fromUtf8(obs_module_text("Update.Error.SeveralPlugins")).arg(found.join(QStringLiteral(", ")));
+	return {};
+}
+
 // "https://github.com/owner/repo/releases/tag/v1" -> "owner/repo"; vacío si no es una página de un repo de GitHub
 static QString githubRepoOfPage(const QString &url)
 {
-	static const QRegularExpression re(
-		QStringLiteral("^https://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?(?:[/?#]|$)"));
+	static const QRegularExpression re(QStringLiteral(
+		"^https://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?(?:[/?#]|$)"));
 	const auto m = re.match(url);
 	if (!m.hasMatch())
 		return {};
-	static const QStringList reserved{QStringLiteral("orgs"), QStringLiteral("users"), QStringLiteral("settings"),
-					  QStringLiteral("login"), QStringLiteral("apps"), QStringLiteral("marketplace")};
+	static const QStringList reserved{QStringLiteral("orgs"),     QStringLiteral("users"),
+					  QStringLiteral("settings"), QStringLiteral("login"),
+					  QStringLiteral("apps"),     QStringLiteral("marketplace")};
 	if (reserved.contains(m.captured(1).toLower()))
 		return {};
 	return m.captured(1) + QLatin1Char('/') + m.captured(2);
@@ -600,20 +644,17 @@ static Asset pickGithubAsset(const UpdateRequest &req, const QString &repo, cons
 				ver = Version::parse(tag);
 			}
 			// Sin versión pedida (importar): la última estable
-			if (version.isEmpty()
-				    ? (!ver.valid() || rel.value(QStringLiteral("prerelease")).toBool())
-				    : compare(ver, want) != 0)
+			if (version.isEmpty() ? (!ver.valid() || rel.value(QStringLiteral("prerelease")).toBool())
+					      : compare(ver, want) != 0)
 				continue;
-			static const QRegularExpression number(
-				QStringLiteral("\\d+(\\.\\d+)*(-[0-9A-Za-z.-]+)?"));
+			static const QRegularExpression number(QStringLiteral("\\d+(\\.\\d+)*(-[0-9A-Za-z.-]+)?"));
 			best.version = version.isEmpty() ? number.match(tag).captured(0) : version;
 			for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
 				const QJsonObject asset = a.toObject();
 				const QString name = asset.value(QStringLiteral("name")).toString();
 				const int s = scoreAsset(name, obsMajor(), req.module, repo, preferMsi);
 				const QString lower = name.toLower();
-				if (lower.endsWith(QStringLiteral(".exe")) ||
-				    lower.endsWith(QStringLiteral(".msi")))
+				if (lower.endsWith(QStringLiteral(".exe")) || lower.endsWith(QStringLiteral(".msi")))
 					onlyInstallers = true;
 				if (s <= 0) {
 					// Solo para un OBS más nuevo: se dice, no se descarga (SPEC.md, sección 9c)
@@ -713,11 +754,13 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 	for (const InstallerRecord &rec : installerRecords(req))
 		preferMsi = preferMsi || rec.kind == QStringLiteral("msi");
 	startWorker([this, req, asset, settings, preferMsi]() {
-		const QString dir = QDir(stagingDir()).filePath(req.module);
+		QString dir = QDir(stagingDir()).filePath(req.module);
 		QDir(dir).removeRecursively();
-		const QString downloads = QDir(dir).filePath(QStringLiteral("download"));
-		const QString extracted = QDir(dir).filePath(QStringLiteral("extract"));
-		const QString ready = QDir(dir).filePath(QStringLiteral("ready/") + req.module);
+		QString downloads = QDir(dir).filePath(QStringLiteral("download"));
+		QString extracted = QDir(dir).filePath(QStringLiteral("extract"));
+		// El módulo de una instalación nueva se sabe al abrir el archivo
+		QString module = req.module;
+		QString ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
 		QString archive;
 		QString assetName;
 		QString kind;
@@ -731,7 +774,9 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 				this, [this, m = req.module, done, total] { emit progress(m, done, total); },
 				Qt::QueuedConnection);
 		};
-		auto text = [](const char *key) { return QString::fromUtf8(obs_module_text(key)); };
+		auto text = [](const char *key) {
+			return QString::fromUtf8(obs_module_text(key));
+		};
 
 		// El elegido y, si su binario resulta ser para otro OBS, los siguientes del mismo release: hasta 3
 		// descargas (SPEC.md, sección 9c)
@@ -750,7 +795,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			QDir().mkpath(downloads);
 			QDir().mkpath(extracted);
 			archive = QDir(downloads).filePath(fromForum ? QStringLiteral("download.bin")
-								       : QFileInfo(f.name).fileName());
+								     : QFileInfo(f.name).fileName());
 			assetName = f.name;
 			error.clear();
 
@@ -763,16 +808,17 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 				if (kind == QStringLiteral("html") && !redirected.isEmpty() && !githubTried) {
 					githubTried = true;
 					QString ghError;
-					Asset gh = pickGithubAsset(req, redirected, req.version, preferMsi, settings, &cancel_,
-								   &ghError);
+					Asset gh = pickGithubAsset(req, redirected, req.version, preferMsi, settings,
+								   &cancel_, &ghError);
 					// La versión del foro no siempre es la etiqueta del release: entonces la última estable
 					if (gh.url.isEmpty() && !req.version.isEmpty() && gh.newerObs == 0 && !cancel_)
-						gh = pickGithubAsset(req, redirected, QString(), preferMsi, settings, &cancel_,
-								     &ghError);
+						gh = pickGithubAsset(req, redirected, QString(), preferMsi, settings,
+								     &cancel_, &ghError);
 					newerObs = qMax(newerObs, gh.newerObs);
 					obs_log(LOG_INFO, "update for %s: the forum links to github.com/%s (%s)",
 						req.module.toUtf8().constData(), redirected.toUtf8().constData(),
-						gh.url.isEmpty() ? ghError.toUtf8().constData() : gh.name.toUtf8().constData());
+						gh.url.isEmpty() ? ghError.toUtf8().constData()
+								 : gh.name.toUtf8().constData());
 					if (gh.url.isEmpty()) {
 						error = ghError;
 						break;
@@ -791,7 +837,8 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 					QFile page(archive);
 					const QVector<AssetFile> files =
 						page.open(QIODevice::ReadOnly)
-							? rankForumFiles(QString::fromUtf8(page.readAll()), req, &newerObs)
+							? rankForumFiles(QString::fromUtf8(page.readAll()), req,
+									 &newerObs)
 							: QVector<AssetFile>();
 					page.close();
 					if (!files.isEmpty()) {
@@ -837,10 +884,15 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 						}
 					}
 					if (error.isEmpty())
-						runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"), extracted},
+						runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"),
+							extracted},
 						       nullptr, &error);
+					if (error.isEmpty() && req.detectModule) {
+						module = detectPluginModule(extracted, req.displayName, &error);
+						ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
+					}
 					if (error.isEmpty())
-						normalize(extracted, req.module, ready, &error);
+						normalize(extracted, module, ready, &error);
 				}
 			}
 			if (!error.isEmpty())
@@ -849,21 +901,24 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			// Un MSI no se puede revisar por dentro antes de instalarlo: cuentan su nombre y el foro
 			if (kind == QStringLiteral("msi"))
 				break;
-			QFile dll(QDir(ready).filePath(req.module + QStringLiteral(".dll")));
+			QFile dll(QDir(ready).filePath(module + QStringLiteral(".dll")));
 			const PluginBinary bin = dll.open(QIODevice::ReadOnly) ? inspectPluginBinary(dll.readAll())
-									      : PluginBinary();
+									       : PluginBinary();
 			dll.close();
 			const QString problem = pluginBinaryProblem(bin, obs_get_version());
 			if (problem.isEmpty()) {
-				obs_log(LOG_INFO, "update for %s: %s is built for OBS %s%s", req.module.toUtf8().constData(),
-					assetName.toUtf8().constData(),
+				obs_log(LOG_INFO, "update for %s: %s is built for OBS %s%s",
+					req.module.toUtf8().constData(), assetName.toUtf8().constData(),
 					bin.apiVersion ? bin.apiText().toUtf8().constData() : "(unknown)",
 					bin.qt6 ? " with Qt6" : "");
 				break;
 			}
 			if (problem == QStringLiteral("newer-obs")) {
 				newerObs = qMax(newerObs, bin.apiMajor());
-				error = text("Update.Error.BuiltForObs").arg(assetName).arg(bin.apiMajor()).arg(obsMajor());
+				error = text("Update.Error.BuiltForObs")
+						.arg(assetName)
+						.arg(bin.apiMajor())
+						.arg(obsMajor());
 			} else {
 				error = text("Update.Error.BuiltForQt5").arg(assetName);
 			}
@@ -878,33 +933,63 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		if (!error.isEmpty())
 			fail(error);
 
+		const bool msi = kind == QStringLiteral("msi");
+		// Instalación nueva con MSI: no se abre por dentro; el nombre del recurso del foro hace de módulo
+		if (error.isEmpty() && req.detectModule && msi) {
+			static const QRegularExpression slug(QStringLiteral("/resources/([^/.]+)\\.\\d+"));
+			module = slug.match(req.forumUrl).captured(1);
+			if (module.isEmpty())
+				fail(text("Update.Error.NoPluginDll"));
+		}
+		// La carpeta de staging se llamaba con la clave provisional: pasa a llamarse como el módulo
+		if (error.isEmpty() && module != req.module) {
+			const QString finalDir = QDir(stagingDir()).filePath(module);
+			if (QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("job.txt")))) {
+				fail(text("Update.Error.AlreadyPending").arg(module));
+			} else {
+				QDir(finalDir).removeRecursively();
+				if (!QDir().rename(dir, finalDir)) {
+					fail(QStringLiteral("cannot rename %1").arg(native(dir)));
+				} else {
+					auto moved = [&](QString &path) {
+						path = finalDir + path.mid(dir.size());
+					};
+					moved(downloads);
+					moved(extracted);
+					moved(ready);
+					moved(archive);
+					dir = finalDir;
+				}
+			}
+		}
+
 		if (error.isEmpty()) {
-			const bool msi = kind == QStringLiteral("msi");
 			const QString version = !discoveredVersion.isEmpty() ? discoveredVersion
 						: !req.version.isEmpty()     ? req.version
 						: !asset.version.isEmpty()   ? asset.version
 									     : versionFromName(assetName);
 			// Con el repo al que mandó el foro, el manifest lo nombra y las revisiones van directo a GitHub
 			UpdateRequest described = req;
+			described.module = module;
 			if (described.repo.isEmpty())
 				described.repo = discoveredRepo;
 			if (!msi)
 				writeManifest(described, ready, version);
 			QList<QPair<QString, QString>> job{
 				{QStringLiteral("type"), msi ? QStringLiteral("msi") : QStringLiteral("update")},
-				{QStringLiteral("module"), req.module},
+				{QStringLiteral("module"), module},
 				{QStringLiteral("name"), req.displayName},
 				{QStringLiteral("version"), version},
 				{QStringLiteral("oldVersion"), req.installedVersion},
 				{QStringLiteral("asset"), assetName},
 				{msi ? QStringLiteral("msi") : QStringLiteral("ready"), native(msi ? archive : ready)},
-				{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(req.module))},
+				{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(module))},
 			};
-			for (const QString &p : currentInstallPaths(req))
+			for (const QString &p : currentInstallPaths(described))
 				job.append({QStringLiteral("remove"), p});
 			// Instaladores viejos de este plugin: su registro deja de valer (sección 9.5)
-			appendInstallerCleanup(req, job, msi);
-			if (writeJob(req.module, job, &error)) {
+			appendInstallerCleanup(described, job, msi);
+			if (writeJob(module, job, &error)) {
 				QDir(extracted).removeRecursively();
 				if (!msi) // solo queda ready/ y job.txt; el MSI se queda en download/ para el aplicador
 					QDir(downloads).removeRecursively();
@@ -915,22 +1000,25 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 		QMetaObject::invokeMethod(
 			this,
-			[this, module = req.module, error, discoveredRepo] {
+			[this, module = req.module, installed = module, error,
+			 source = !discoveredRepo.isEmpty() ? QStringLiteral("https://github.com/") + discoveredRepo
+				  : req.detectModule        ? req.forumUrl
+							    : QString()] {
 				if (worker_.joinable())
 					worker_.join();
 				busy_ = false;
 				if (error.isEmpty()) {
-					// Queda como su fuente si no tenía una asignada (SPEC.md, sección 9c)
-					if (!discoveredRepo.isEmpty()) {
+					// Queda como su fuente si no tenía una asignada (SPEC.md, sección 9c): el repo al que
+					// mandó el foro, o la página del foro de una instalación nueva
+					if (!source.isEmpty()) {
 						Sources sources = Sources::load();
-						if (!sources.byModule.contains(module)) {
-							sources.byModule.insert(module, QStringLiteral("https://github.com/") +
-												discoveredRepo);
+						if (!sources.byModule.contains(installed)) {
+							sources.byModule.insert(installed, source);
 							sources.save();
 						}
 					}
-					obs_log(LOG_INFO, "update for %s prepared; applied when OBS closes",
-						module.toUtf8().constData());
+					obs_log(LOG_INFO, "update for %s prepared as %s; applied when OBS closes",
+						module.toUtf8().constData(), installed.toUtf8().constData());
 					emit prepared(module);
 				} else {
 					obs_log(LOG_WARNING, "update for %s failed: %s", module.toUtf8().constData(),

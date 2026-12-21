@@ -572,9 +572,7 @@ namespace {
 // Lectura de un PE en memoria, sin cargarlo: cabeceras, secciones y directorios
 class PeView {
 public:
-	explicit PeView(const QByteArray &data)
-		: d(reinterpret_cast<const uchar *>(data.constData())),
-		  n(data.size())
+	explicit PeView(const QByteArray &data) : d(reinterpret_cast<const uchar *>(data.constData())), n(data.size())
 	{
 		if (n < 0x40 || d[0] != 'M' || d[1] != 'Z')
 			return;

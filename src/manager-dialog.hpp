@@ -32,6 +32,10 @@ class QTabWidget;
 class QTableWidget;
 class QTreeWidget;
 
+namespace spm {
+struct NewPlugin;
+}
+
 // Diálogo no modal de Herramientas (SPEC.md, sección 4)
 class ManagerDialog : public QDialog {
 public:
@@ -66,6 +70,8 @@ private:
 	void openSettings();
 	void updateTabControls();
 	void updateHealthTab();
+	void fillNew();
+	void installNew(const spm::NewPlugin &plugin);
 	const spm::Plugin *pluginAt(int row) const;
 
 	spm::Inventory inventory_;
@@ -79,6 +85,9 @@ private:
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;
 	QTreeWidget *problems_ = nullptr;
+	QWidget *newPage_ = nullptr;
+	QTableWidget *newPlugins_ = nullptr;
+	QLabel *newEmpty_ = nullptr;
 	QCheckBox *showCore_ = nullptr;
 	QCheckBox *onlyUpdates_ = nullptr;
 	QPushButton *expandAll_ = nullptr;

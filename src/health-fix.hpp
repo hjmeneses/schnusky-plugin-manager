@@ -83,8 +83,8 @@ QStringList importedDlls(const QByteArray &data);
 // Para qué OBS se compiló un plugin, leído del binario sin cargarlo (SPEC.md, sección 9c)
 struct PluginBinary {
 	bool pe = false;
-	bool plugin = false;     // exporta obs_module_load
-	quint32 apiVersion = 0;  // LIBOBS_API_VER de obs_module_ver(); 0 si no se pudo leer
+	bool plugin = false;    // exporta obs_module_load
+	quint32 apiVersion = 0; // LIBOBS_API_VER de obs_module_ver(); 0 si no se pudo leer
 	bool qt5 = false;
 	bool qt6 = false;
 	int apiMajor() const { return int(apiVersion >> 24); }

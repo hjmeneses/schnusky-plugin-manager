@@ -20,6 +20,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <QDateTime>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QSet>
 #include <QString>
@@ -33,6 +34,7 @@ struct Settings {
 	QString githubToken;             // opcional: sube el cupo de GitHub de 60 a 5000 peticiones por hora
 	QHash<QString, QString> channel; // módulo -> "beta" o "stable"; sin entrada = según la versión instalada
 	QSet<QString> ignored;           // módulos que no se revisan
+	QSet<QString> dismissedNew;      // recursos del foro marcados "No me interesa" en la pestaña de nuevos
 
 	static Settings load();
 	void save() const;
@@ -54,7 +56,8 @@ struct Cache {
 		QJsonObject data;
 	};
 	QHash<QString, Entry> byUrl;
-	QJsonObject results; // módulo -> resultado (CheckResult::toJson)
+	QJsonObject results;   // módulo -> resultado (CheckResult::toJson)
+	QJsonArray discovered; // plugins nuevos del foro (NewPlugin::toJson), para mostrarlos al abrir
 	QDateTime lastCheck;
 	// Cupo de GitHub de la última consulta real: una revisión que sale toda de la caché no lo sabe
 	int githubRemaining = -1;

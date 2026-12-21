@@ -53,7 +53,7 @@ struct Asset {
 	QString sha256;  // vacío si el release no lo publica
 	QString version; // la del release elegido (al importar se pide "la última")
 	bool msi = false;
-	bool forum = false; // del foro de OBS: el nombre y el tipo se saben al descargar
+	bool forum = false;              // del foro de OBS: el nombre y el tipo se saben al descargar
 	QVector<AssetFile> alternatives; // los siguientes por puntaje; se prueban si el binario no sirve
 	int newerObs = 0; // el release trae un archivo solo para este OBS (mayor que el que corre); 0 si no
 };
@@ -80,6 +80,9 @@ struct UpdateRequest {
 	QString dataPath;
 	Origin origin = Origin::Other;
 	QString forumUrl; // página del recurso en el foro, si no hay repo de GitHub
+	// Instalación nueva desde la pestaña de nuevos: module es una clave provisional ("forum-<id>") y el nombre
+	// real sale de la DLL que exporta obs_module_load (SPEC.md, sección 9c)
+	bool detectModule = false;
 };
 
 struct Backup {

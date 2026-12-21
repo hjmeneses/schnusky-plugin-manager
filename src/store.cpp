@@ -90,6 +90,8 @@ Settings Settings::load()
 	s.channel = toHash(obj.value(QStringLiteral("channel")).toObject());
 	for (const QJsonValue v : obj.value(QStringLiteral("ignored")).toArray())
 		s.ignored.insert(v.toString());
+	for (const QJsonValue v : obj.value(QStringLiteral("dismissedNew")).toArray())
+		s.dismissedNew.insert(v.toString());
 	return s;
 }
 
@@ -105,6 +107,12 @@ void Settings::save() const
 	obj.insert(QStringLiteral("githubToken"), githubToken);
 	obj.insert(QStringLiteral("channel"), toObject(channel));
 	obj.insert(QStringLiteral("ignored"), ign);
+	QJsonArray dismissed;
+	QStringList ids(dismissedNew.cbegin(), dismissedNew.cend());
+	ids.sort();
+	for (const QString &id : ids)
+		dismissed.append(id);
+	obj.insert(QStringLiteral("dismissedNew"), dismissed);
 	writeJson("settings.json", obj);
 }
 
@@ -134,6 +142,7 @@ Cache Cache::load()
 		c.byUrl.insert(it.key(), entry);
 	}
 	c.results = obj.value(QStringLiteral("results")).toObject();
+	c.discovered = obj.value(QStringLiteral("discovered")).toArray();
 	c.lastCheck = QDateTime::fromString(obj.value(QStringLiteral("lastCheck")).toString(), Qt::ISODate);
 	c.githubRemaining = obj.value(QStringLiteral("githubRemaining")).toInt(-1);
 	c.githubReset = QDateTime::fromString(obj.value(QStringLiteral("githubReset")).toString(), Qt::ISODate);
@@ -153,6 +162,7 @@ void Cache::save() const
 	QJsonObject obj;
 	obj.insert(QStringLiteral("urls"), urls);
 	obj.insert(QStringLiteral("results"), results);
+	obj.insert(QStringLiteral("discovered"), discovered);
 	obj.insert(QStringLiteral("lastCheck"), lastCheck.toString(Qt::ISODate));
 	if (githubReset.isValid()) {
 		obj.insert(QStringLiteral("githubRemaining"), githubRemaining);

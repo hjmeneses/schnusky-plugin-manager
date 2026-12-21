@@ -39,6 +39,10 @@ const QString kCatalogUrl = QStringLiteral("https://api.streamup.tips/plugins");
 // Los 20 plugins del foro actualizados más recientemente, con su versión en el título (SPEC.md, sección 7)
 const QString kForumLatest =
 	QStringLiteral("https://obsproject.com/forum/resources/categories/obs-studio-plugins.6/?order=last_update");
+// Los 20 publicados más recientemente (~1 mes), para la pestaña de nuevos (SPEC.md, sección 9c)
+const QString kForumNew =
+	QStringLiteral("https://obsproject.com/forum/resources/categories/obs-studio-plugins.6/?order=resource_date");
+constexpr qint64 kNewDays = 30;
 constexpr qint64 kTtlSeconds = 24 * 60 * 60;
 constexpr qint64 kLatestTtlSeconds = 60 * 60;
 constexpr int kGithubReserve = 3; // no gastar las últimas peticiones del cupo
@@ -253,7 +257,77 @@ bool parseForumPage(const QByteArray &body, QJsonObject &out)
 	const auto o = minObs.match(html);
 	if (o.hasMatch())
 		out.insert(QStringLiteral("minObs"), o.captured(1).toInt());
+	// Los demás datos del recurso, para la pestaña de nuevos (SPEC.md, sección 9c)
+	static const QRegularExpression pair(QStringLiteral("<dt>\\s*([^<]+?)\\s*</dt>\\s*<dd>(.*?)</dd>"),
+					     QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression tags(QStringLiteral("<[^>]+>"));
+	static const QHash<QString, QString> wanted{
+		{QStringLiteral("Supported Platforms"), QStringLiteral("platforms")},
+		{QStringLiteral("Supported Bit Versions"), QStringLiteral("bits")},
+		{QStringLiteral("Minimum OBS Studio Version"), QStringLiteral("minObsText")},
+		{QStringLiteral("Source Code URL"), QStringLiteral("source")}};
+	for (auto it = pair.globalMatch(html); it.hasNext();) {
+		const auto p = it.next();
+		const QString key = wanted.value(p.captured(1).simplified());
+		if (!key.isEmpty() && !out.contains(key))
+			out.insert(key, QString(p.captured(2))
+						.remove(tags)
+						.simplified()
+						.replace(QStringLiteral("&amp;"), QStringLiteral("&")));
+	}
 	out.insert(QStringLiteral("forObs"), 1); // la página ya trae minObs (ver Fetcher::get)
+	return true;
+}
+
+// Lista del foro por fecha de publicación: un structItem por recurso, con autor, fecha, frase y descargas
+bool parseForumNew(const QByteArray &body, QJsonObject &out)
+{
+	static const QRegularExpression title(
+		QStringLiteral(
+			"<div class=\"structItem-title\">\\s*<a href=\"(/forum/resources/[^\"/]+\\.(\\d+)/)\"[^>]*>"
+			"(.*?)</a>(?:\\s*<span class=\"u-muted\">([^<]*)</span>)?"),
+		QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression author(QStringLiteral("data-author=\"([^\"]*)\""));
+	static const QRegularExpression started(QStringLiteral("structItem-startDate.*?datetime=\"([^\"]+)\""),
+						QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression tagline(QStringLiteral("<div class=\"structItem-resourceTagLine\">(.*?)</div>"),
+						QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression downloads(
+		QStringLiteral("structItem-metaItem--downloads\">\\s*<dt>[^<]*</dt>\\s*<dd>([\\d,.\\s]+)</dd>"));
+	static const QRegularExpression tags(QStringLiteral("<[^>]+>"));
+	auto plain = [](QString s) {
+		s.remove(tags);
+		return s.replace(QStringLiteral("&amp;"), QStringLiteral("&"))
+			.replace(QStringLiteral("&quot;"), QStringLiteral("\""))
+			.replace(QStringLiteral("&#039;"), QStringLiteral("'"))
+			.replace(QStringLiteral("&lt;"), QStringLiteral("<"))
+			.replace(QStringLiteral("&gt;"), QStringLiteral(">"))
+			.simplified();
+	};
+	QJsonArray items;
+	const QStringList parts =
+		QString::fromUtf8(body).split(QStringLiteral("<div class=\"structItem structItem--resource"));
+	for (qsizetype i = 1; i < parts.size(); ++i) {
+		const QString &part = parts[i];
+		const auto t = title.match(part);
+		if (!t.hasMatch())
+			continue;
+		QJsonObject o;
+		o.insert(QStringLiteral("id"), t.captured(2));
+		o.insert(QStringLiteral("url"), QStringLiteral("https://obsproject.com") + t.captured(1));
+		o.insert(QStringLiteral("title"), plain(t.captured(3)));
+		o.insert(QStringLiteral("version"), plain(t.captured(4)));
+		o.insert(QStringLiteral("author"), plain(author.match(part).captured(1)));
+		o.insert(QStringLiteral("published"), started.match(part).captured(1));
+		o.insert(QStringLiteral("tagline"), plain(tagline.match(part).captured(1)));
+		QString dl = downloads.match(part).captured(1);
+		dl.remove(QRegularExpression(QStringLiteral("[^\\d]")));
+		o.insert(QStringLiteral("downloads"), dl.toInt());
+		items.append(o);
+	}
+	if (items.isEmpty())
+		return false;
+	out.insert(QStringLiteral("items"), items);
 	return true;
 }
 
@@ -432,6 +506,42 @@ CheckResult CheckResult::fromJson(const QJsonObject &o)
 	return r;
 }
 
+QJsonObject NewPlugin::toJson() const
+{
+	QJsonObject o;
+	o.insert(QStringLiteral("id"), id);
+	o.insert(QStringLiteral("url"), url);
+	o.insert(QStringLiteral("title"), title);
+	o.insert(QStringLiteral("version"), version);
+	o.insert(QStringLiteral("author"), author);
+	o.insert(QStringLiteral("tagline"), tagline);
+	o.insert(QStringLiteral("published"), published.toString(Qt::ISODate));
+	o.insert(QStringLiteral("downloads"), downloads);
+	o.insert(QStringLiteral("platforms"), platforms);
+	o.insert(QStringLiteral("bits"), bits);
+	o.insert(QStringLiteral("minObs"), minObs);
+	o.insert(QStringLiteral("source"), source);
+	return o;
+}
+
+NewPlugin NewPlugin::fromJson(const QJsonObject &o)
+{
+	NewPlugin n;
+	n.id = o.value(QStringLiteral("id")).toString();
+	n.url = o.value(QStringLiteral("url")).toString();
+	n.title = o.value(QStringLiteral("title")).toString();
+	n.version = o.value(QStringLiteral("version")).toString();
+	n.author = o.value(QStringLiteral("author")).toString();
+	n.tagline = o.value(QStringLiteral("tagline")).toString();
+	n.published = QDateTime::fromString(o.value(QStringLiteral("published")).toString(), Qt::ISODate);
+	n.downloads = o.value(QStringLiteral("downloads")).toInt();
+	n.platforms = o.value(QStringLiteral("platforms")).toString();
+	n.bits = o.value(QStringLiteral("bits")).toString();
+	n.minObs = o.value(QStringLiteral("minObs")).toString();
+	n.source = o.value(QStringLiteral("source")).toString();
+	return n;
+}
+
 // --- la revisión
 
 CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Settings &settings, const Sources &sources,
@@ -547,10 +657,10 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 				c.minObs = rel.value(QStringLiteral("minObs")).toInt();
 				found.append(c);
 				// La más alta que sí sirve en este OBS, si la de arriba no
-				const QJsonObject compat =
-					f.data.value(res.channel == QStringLiteral("beta") ? QStringLiteral("betaCompat")
-											    : QStringLiteral("stableCompat"))
-						.toObject();
+				const QJsonObject compat = f.data.value(res.channel == QStringLiteral("beta")
+										? QStringLiteral("betaCompat")
+										: QStringLiteral("stableCompat"))
+								   .toObject();
 				const QString ctext = compat.value(QStringLiteral("version")).toString();
 				const Version cv = Version::parse(ctext);
 				if (cv.valid())
@@ -582,8 +692,9 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 			res.newerVersion = QString(newer->text).remove(vPrefix);
 			res.newerObs = newer->minObs;
 		}
-		const bool onlyNewer = newer && (!best || (installed.valid() && compare(installed, best->version) >= 0 &&
-							   compare(installed, newer->version) < 0));
+		const bool onlyNewer = newer &&
+				       (!best || (installed.valid() && compare(installed, best->version) >= 0 &&
+						  compare(installed, newer->version) < 0));
 
 		// Lo instalado va por delante de la fuente y coincide con el catálogo: dos fuentes que confirman
 		// esa versión (tuna 1.9.12 instalado y en el catálogo, foro en 1.9.11)
@@ -633,6 +744,29 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		res.note = errors.join(QLatin1Char('\n'));
 		out.results.insert(item.module, res);
 	}
+	// Lo publicado en el último mes: una página de la lista y la de cada recurso (plataformas, OBS mínimo,
+	// código fuente), todo con caché de 24 h (SPEC.md, sección 9c)
+	if (!cancel) {
+		const Fetch list = fetcher.get(kForumNew, kTtlSeconds, false, parseForumNew);
+		const QDateTime since = QDateTime::currentDateTimeUtc().addDays(-kNewDays);
+		for (const QJsonValue v : list.data.value(QStringLiteral("items")).toArray()) {
+			if (cancel)
+				break;
+			const QJsonObject item = v.toObject();
+			const QDateTime published =
+				QDateTime::fromString(item.value(QStringLiteral("published")).toString(), Qt::ISODate);
+			if (!published.isValid() || published < since)
+				continue;
+			NewPlugin n = NewPlugin::fromJson(item);
+			const Fetch page = fetcher.get(n.url, kTtlSeconds, false, parseForumPage);
+			n.platforms = page.data.value(QStringLiteral("platforms")).toString();
+			n.bits = page.data.value(QStringLiteral("bits")).toString();
+			n.minObs = page.data.value(QStringLiteral("minObsText")).toString();
+			n.source = page.data.value(QStringLiteral("source")).toString();
+			out.discovered.append(n);
+		}
+	}
+
 	if (onProgress)
 		onProgress(total, total);
 
@@ -661,6 +795,8 @@ CheckService::CheckService()
 	const Cache cache = Cache::load();
 	for (auto it = cache.results.constBegin(); it != cache.results.constEnd(); ++it)
 		results_.insert(it.key(), CheckResult::fromJson(it.value().toObject()));
+	for (const QJsonValue v : cache.discovered)
+		discovered_.append(NewPlugin::fromJson(v.toObject()));
 	lastCheck_ = cache.lastCheck;
 	githubRemaining_ = cache.githubRemainingNow();
 }
@@ -721,6 +857,11 @@ bool CheckService::start(const QVector<CheckItem> &items, bool force)
 				if (!cancelled) {
 					// Lo que no se revisó esta vez (plugins que ya no están) se descarta
 					results_ = out.results;
+					discovered_ = out.discovered;
+					QJsonArray found;
+					for (const NewPlugin &n : discovered_)
+						found.append(n.toJson());
+					out.cache.discovered = found;
 					lastCheck_ = out.cache.lastCheck;
 					githubRemaining_ = out.githubRemaining;
 					QJsonObject saved;

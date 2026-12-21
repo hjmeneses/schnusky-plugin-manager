@@ -444,6 +444,8 @@ QString link(const QString &url)
 enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColMore };
 // Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
 enum ProblemColumn { PColProblem, PColDetail, PColFix, PColAction };
+// Columnas de la pestaña de nuevos
+enum NewColumn { NColPlugin, NColAuthor, NColPublished, NColDownloads, NColNotes, NColAction, NColCount };
 
 constexpr int RoleBinary = Qt::UserRole;
 constexpr int RoleCore = Qt::UserRole + 1;
@@ -528,6 +530,33 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	pluginsGrid->addWidget(empty_, 0, 0, Qt::AlignCenter);
 	tabs_->addTab(pluginsPage, T("Tab.Plugins"));
 	tabs_->addTab(problems_, T("Tab.Health"));
+
+	// Nuevos en el foro (SPEC.md, sección 9c): una tabla con su explicación arriba
+	newPage_ = new QWidget(this);
+	auto *newLayout = new QVBoxLayout(newPage_);
+	newLayout->setContentsMargins(0, 6, 0, 0);
+	auto *newHint = new QLabel(T("New.Hint"), newPage_);
+	newHint->setWordWrap(true);
+	newLayout->addWidget(newHint);
+	auto *newGrid = new QGridLayout;
+	newPlugins_ = new QTableWidget(0, NColCount, newPage_);
+	newPlugins_->setHorizontalHeaderLabels({T("New.Col.Plugin"), T("New.Col.Author"), T("New.Col.Published"),
+						T("New.Col.Downloads"), T("New.Col.Notes"), QString()});
+	newPlugins_->verticalHeader()->hide();
+	newPlugins_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	newPlugins_->setSelectionBehavior(QAbstractItemView::SelectRows);
+	newPlugins_->setSelectionMode(QAbstractItemView::SingleSelection);
+	newPlugins_->setAlternatingRowColors(true);
+	newPlugins_->horizontalHeader()->setSectionResizeMode(NColNotes, QHeaderView::Stretch);
+	newPlugins_->horizontalHeader()->setSectionResizeMode(NColAction, QHeaderView::ResizeToContents);
+	newGrid->addWidget(newPlugins_, 0, 0);
+	newEmpty_ = new QLabel(newPage_);
+	newEmpty_->setAlignment(Qt::AlignCenter);
+	newEmpty_->setAttribute(Qt::WA_TransparentForMouseEvents);
+	newEmpty_->hide();
+	newGrid->addWidget(newEmpty_, 0, 0, Qt::AlignCenter);
+	newLayout->addLayout(newGrid, 1);
+	tabs_->addTab(newPage_, T("Tab.New"));
 	connect(tabs_, &QTabWidget::currentChanged, this, [this] { updateTabControls(); });
 
 	status_ = new QLabel(this);
@@ -616,6 +645,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	connect(service, &CheckService::progress, this, [this](int done, int total) { updateStatus(done, total); });
 	connect(service, &CheckService::finished, this, [this] {
 		fillResults();
+		fillNew();
 		updateStatus();
 	});
 
@@ -631,16 +661,18 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 				continueBulk(module, T("Update.Busy"));
 			return;
 		}
-		const QString target = asset.version.isEmpty() ? r.latest : asset.version;
-		QString info =
-			T("Update.Confirm.Text")
-				.arg(nameOf(module),
-				     req.installedVersion.isEmpty() ? T("Version.Unknown") : req.installedVersion,
-				     target)
-				.arg(asset.forum ? T("Update.Confirm.ForumFile") : asset.name)
-				.arg(asset.forum ? T("Update.Confirm.SizeLater")
-						 : QLocale().formattedDataSize(asset.size))
-				.arg(asset.sha256.isEmpty() ? T("Update.Confirm.NoChecksum") : asset.sha256);
+		const QString target = asset.version.isEmpty() ? (req.detectModule ? req.version : r.latest)
+							       : asset.version;
+		QString info = T(req.detectModule ? "New.Confirm.Text" : "Update.Confirm.Text")
+				       .arg(nameOf(module),
+					    req.installedVersion.isEmpty()
+						    ? (req.detectModule ? QString() : T("Version.Unknown"))
+						    : req.installedVersion,
+					    target)
+				       .arg(asset.forum ? T("Update.Confirm.ForumFile") : asset.name)
+				       .arg(asset.forum ? T("Update.Confirm.SizeLater")
+							: QLocale().formattedDataSize(asset.size))
+				       .arg(asset.sha256.isEmpty() ? T("Update.Confirm.NoChecksum") : asset.sha256);
 		if (req.origin == Origin::ProgramFiles && !req.binaryPath.isEmpty())
 			info += QStringLiteral("\n\n") + T("Update.Confirm.Moves");
 		if (asset.msi)
@@ -653,8 +685,11 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		if (!old.isEmpty())
 			info += QStringLiteral("\n\n") +
 				T("Update.Confirm.Installers").arg(old.join(QStringLiteral(", ")));
-		const auto answer = QMessageBox::question(this, T("Update.Confirm.Title"), info,
-							  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
+		if (req.detectModule && !req.forumUrl.isEmpty())
+			info += QStringLiteral("\n\n") + T("New.Confirm.Forum").arg(req.forumUrl);
+		const auto answer =
+			QMessageBox::question(this, T(req.detectModule ? "New.Confirm.Title" : "Update.Confirm.Title"),
+					      info, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
 		if (answer != QMessageBox::Yes) {
 			updateStatus();
 			return;
@@ -668,6 +703,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	});
 	connect(updates, &UpdateService::prepared, this, [this](const QString &module) {
 		fillResults();
+		fillNew();
 		status_->setText(T("Update.Prepared").arg(nameOf(module)));
 		if (bulkRunning_)
 			continueBulk(module, QString());
@@ -970,12 +1006,162 @@ void ManagerDialog::updateHealthTab()
 					      : T("Tab.HealthCounts").arg(counts.join(QStringLiteral(" · "))));
 }
 
+namespace {
+// "OBS Background Removal" y "obs-backgroundremoval" -> "backgroundremoval": para saber si ya se tiene
+QString plainKey(const QString &s)
+{
+	QString k = s.toLower();
+	static const QRegularExpression nonWord(QStringLiteral("[^a-z0-9]"));
+	k.remove(nonWord);
+	if (k.startsWith(QStringLiteral("obs")) && k.size() > 5)
+		k = k.mid(3);
+	return k;
+}
+
+// ".../resources/trackspin.2934/" -> "2934"
+QString forumIdOf(const QString &url)
+{
+	static const QRegularExpression id(QStringLiteral("/resources/[^/]*?\\.?(\\d+)/?$"));
+	return id.match(url).captured(1);
+}
+} // namespace
+
+// Pestaña de nuevos: lo publicado en el foro el último mes que sirve aquí y no está instalado (SPEC.md, 9c)
+void ManagerDialog::fillNew()
+{
+	auto *service = CheckService::instance();
+	const Settings settings = Settings::load();
+	const Sources sources = Sources::load();
+	auto *updates = UpdateService::instance();
+	const QStringList pending = updates->pendingModules();
+	const int obsMajorNow = int(obs_get_version() >> 24);
+
+	// Lo que ya se tiene: por página del foro y por nombre
+	QSet<QString> haveIds, haveNames;
+	for (const Plugin &p : inventory_.plugins) {
+		const CheckResult r = service->results().value(p.module);
+		for (const QString &n : {p.module, p.displayName, r.catalogName}) {
+			if (!n.isEmpty())
+				haveNames.insert(plainKey(n));
+		}
+		if (!r.forumUrl.isEmpty())
+			haveIds.insert(forumIdOf(r.forumUrl));
+	}
+	QHash<QString, QString> pendingIds; // id del foro -> módulo con cambio pendiente
+	for (auto it = sources.byModule.constBegin(); it != sources.byModule.constEnd(); ++it) {
+		const QString id = forumIdOf(it.value());
+		if (id.isEmpty())
+			continue;
+		if (pending.contains(it.key()))
+			pendingIds.insert(id, it.key());
+	}
+
+	newPlugins_->setRowCount(0);
+	int shown = 0;
+	for (const NewPlugin &n : service->discovered()) {
+		if (settings.dismissedNew.contains(n.id) || haveIds.contains(n.id) ||
+		    haveNames.contains(plainKey(n.title)))
+			continue;
+		// Para este equipo: Windows y 64 bits, si la página lo dice
+		if (!n.platforms.isEmpty() && !n.platforms.contains(QStringLiteral("Windows"), Qt::CaseInsensitive))
+			continue;
+		if (!n.bits.isEmpty() && !n.bits.contains(QStringLiteral("64")))
+			continue;
+
+		const int row = newPlugins_->rowCount();
+		newPlugins_->insertRow(row);
+		auto *name =
+			new QTableWidgetItem(n.version.isEmpty() ? n.title : n.title + QLatin1Char(' ') + n.version);
+		QStringList tip{n.tagline, n.url};
+		if (!n.source.isEmpty())
+			tip << T("Tip.Repository").arg(n.source);
+		if (!n.minObs.isEmpty())
+			tip << QStringLiteral("OBS ≥ %1").arg(n.minObs);
+		tip.removeAll(QString());
+		name->setToolTip(tip.join(QLatin1Char('\n')));
+		newPlugins_->setItem(row, NColPlugin, name);
+		newPlugins_->setItem(row, NColAuthor, new QTableWidgetItem(n.author));
+		newPlugins_->setItem(row, NColPublished,
+				     new QTableWidgetItem(QLocale().toString(n.published.toLocalTime().date(),
+									     QLocale::ShortFormat)));
+		auto *dl = new QTableWidgetItem(QLocale().toString(n.downloads));
+		dl->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+		newPlugins_->setItem(row, NColDownloads, dl);
+
+		// Notas: informan, no impiden instalar (salvo un OBS más nuevo que el que corre)
+		QStringList notes;
+		const int needs = n.minObs.section(QLatin1Char('.'), 0, 0).toInt();
+		const bool tooNew = needs > obsMajorNow;
+		if (tooNew)
+			notes << T("New.NeedsObs").arg(n.minObs);
+		if (n.source.isEmpty())
+			notes << T("New.NoSource");
+		if (n.downloads < 100)
+			notes << T("New.FewDownloads");
+		const qint64 days = n.published.daysTo(QDateTime::currentDateTimeUtc());
+		if (days < 7)
+			notes << (days <= 0 ? T("New.RecentToday") : T("New.Recent").arg(days));
+		newPlugins_->setItem(row, NColNotes, new QTableWidgetItem(notes.join(QStringLiteral(" · "))));
+
+		auto *cell = new QWidget;
+		auto *lay = new QHBoxLayout(cell);
+		lay->setContentsMargins(4, 2, 4, 2);
+		lay->setSpacing(6);
+		if (pendingIds.contains(n.id)) {
+			lay->addWidget(new QLabel(T("New.Pending"), cell));
+		} else {
+			auto *install = cellButton(T("New.Install"), cell);
+			accentButton(install);
+			install->setEnabled(!tooNew && !updates->busy() && !bulkRunning_);
+			connect(install, &QPushButton::clicked, this, [this, n] { installNew(n); });
+			lay->addWidget(install);
+		}
+		auto *forum = cellButton(T("New.Forum"), cell);
+		connect(forum, &QPushButton::clicked, this, [url = n.url] { QDesktopServices::openUrl(QUrl(url)); });
+		lay->addWidget(forum);
+		auto *dismiss = cellButton(T("New.Dismiss"), cell);
+		connect(dismiss, &QPushButton::clicked, this, [this, id = n.id] {
+			Settings s = Settings::load();
+			s.dismissedNew.insert(id);
+			s.save();
+			fillNew();
+		});
+		lay->addWidget(dismiss);
+		newPlugins_->setCellWidget(row, NColAction, cell);
+		++shown;
+	}
+	newPlugins_->resizeColumnsToContents();
+	newPlugins_->horizontalHeader()->setSectionResizeMode(NColNotes, QHeaderView::Stretch);
+	newEmpty_->setText(service->lastCheck().isValid() ? T("New.Empty") : T("New.NotChecked"));
+	newEmpty_->setVisible(shown == 0);
+	tabs_->setTabText(tabs_->indexOf(newPage_), shown > 0 ? T("Tab.NewN").arg(shown) : T("Tab.New"));
+}
+
+// Se instala por el mismo camino que una actualización: la descarga del foro (que puede mandar a GitHub), la
+// revisión del binario y el aplicador al cerrar OBS. El módulo sale del archivo
+void ManagerDialog::installNew(const NewPlugin &plugin)
+{
+	UpdateRequest req;
+	req.module = QStringLiteral("forum-") + plugin.id;
+	req.displayName = plugin.title;
+	req.version = plugin.version;
+	req.forumUrl = plugin.url;
+	req.detectModule = true;
+	importReqs_.insert(req.module, req);
+	if (!UpdateService::instance()->resolve(req)) {
+		QMessageBox::information(this, T("Update.Confirm.Title"), T("Update.Busy"));
+		return;
+	}
+	status_->setText(T("Update.Resolving").arg(plugin.title));
+}
+
 // Cada pestaña muestra solo sus controles
 void ManagerDialog::updateTabControls()
 {
 	const bool health = tabs_->currentWidget() == problems_;
-	showCore_->setVisible(!health);
-	onlyUpdates_->setVisible(!health);
+	const bool plugins = !health && tabs_->currentWidget() != newPage_;
+	showCore_->setVisible(plugins);
+	onlyUpdates_->setVisible(plugins);
 	expandAll_->setVisible(health);
 }
 
@@ -1018,6 +1204,7 @@ void ManagerDialog::refresh(bool force)
 
 	// Primero lo que ya se sabía; la revisión llega después sin bloquear la ventana
 	fillResults();
+	fillNew();
 	banner_->setVisible(!applied_.isEmpty());
 	if (!applied_.isEmpty()) {
 		bool allOk = true;
@@ -1345,10 +1532,8 @@ void ManagerDialog::fillResults()
 		       T("Tip.Channel")
 			       .arg(r.channel == QStringLiteral("beta") ? T("Channel.Beta") : T("Channel.Stable"));
 		if (!r.newerVersion.isEmpty())
-			tip += QLatin1Char('\n') + T("Tip.NewerObs")
-							   .arg(r.newerVersion)
-							   .arg(r.newerObs)
-							   .arg(int(obs_get_version() >> 24));
+			tip += QLatin1Char('\n') +
+			       T("Tip.NewerObs").arg(r.newerVersion).arg(r.newerObs).arg(int(obs_get_version() >> 24));
 		if (!r.note.isEmpty())
 			tip += QLatin1Char('\n') + r.note;
 

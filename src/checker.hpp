@@ -21,6 +21,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "inventory.hpp"
 #include "store.hpp"
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -74,7 +75,29 @@ struct CheckItem {
 	QString repository; // urls.repository del manifest
 };
 
+// Un plugin publicado hace poco en el foro (SPEC.md, sección 9c). Si sirve en este equipo y si ya está
+// instalado lo decide el diálogo, que conoce el inventario
+struct NewPlugin {
+	QString id; // número del recurso en el foro
+	QString url;
+	QString title;
+	QString version;
+	QString author;
+	QString tagline;
+	QDateTime published;
+	int downloads = 0;
+	// De la página del recurso; vacíos si no se pudo leer
+	QString platforms; // "Windows, Mac OS X, Linux"
+	QString bits;      // "64-bit"
+	QString minObs;    // "31.1.0"
+	QString source;    // Source Code URL
+
+	QJsonObject toJson() const;
+	static NewPlugin fromJson(const QJsonObject &obj);
+};
+
 struct CheckOutput {
+	QVector<NewPlugin> discovered;
 	QHash<QString, CheckResult> results;
 	Cache cache;
 	int githubRemaining = -1;
@@ -96,6 +119,7 @@ public:
 	static void shutdown(); // cancela, espera al hilo y libera; al descargar el módulo
 
 	const QHash<QString, CheckResult> &results() const { return results_; }
+	const QVector<NewPlugin> &discovered() const { return discovered_; }
 	QDateTime lastCheck() const { return lastCheck_; }
 	int githubRemaining() const { return githubRemaining_; }
 	int updateCount() const;
@@ -112,6 +136,7 @@ private:
 	std::atomic_bool cancel_{false};
 	bool running_ = false;
 	QHash<QString, CheckResult> results_;
+	QVector<NewPlugin> discovered_;
 	QDateTime lastCheck_;
 	int githubRemaining_ = -1;
 };
