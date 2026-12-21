@@ -460,10 +460,11 @@ QStringList referencedNames(const QByteArray &data, const QStringList &candidate
 	return found;
 }
 
-QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &inv)
+QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &inv, const std::atomic<bool> *stop)
 {
 	QVector<FixPlan> plans;
 	ProgramFilesScan scan;
+	scan.stop = stop;
 	bool scanned = false;
 	for (const Problem &pr : problems) {
 		FixPlan plan = basePlan(pr, inv);
@@ -728,6 +729,20 @@ PluginBinary inspectPluginBinary(const QByteArray &data)
 	return out;
 }
 
+PluginBinary inspectPluginFile(const QString &path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly) || file.size() <= 0)
+		return {};
+	if (uchar *p = file.map(0, file.size())) {
+		const PluginBinary bin = inspectPluginBinary(
+			QByteArray::fromRawData(reinterpret_cast<const char *>(p), int(file.size())));
+		file.unmap(p);
+		return bin;
+	}
+	return inspectPluginBinary(file.readAll());
+}
+
 QString pluginBinaryProblem(const PluginBinary &bin, quint32 obsVersion)
 {
 	const int obsMajor = int(obsVersion >> 24);
@@ -809,12 +824,42 @@ void findOrphansAsync(const Inventory &inv, QObject *receiver, std::function<voi
 #endif
 }
 
+namespace {
+std::thread planWorker; // bajo orphanMutex
+std::atomic<bool> planStop{false};
+} // namespace
+
+void planFixesAsync(const QVector<Problem> &problems, const Inventory &inv, QObject *receiver,
+		    std::function<void(QVector<FixPlan>)> done)
+{
+	std::lock_guard<std::mutex> lock(orphanMutex);
+	if (planWorker.joinable())
+		planWorker.join(); // el anterior ya entregó o está por entregar: el diálogo no pide dos a la vez
+	planStop = false;
+	QPointer<QObject> guard(receiver);
+	planWorker = std::thread([problems, inv, guard, done = std::move(done)]() {
+		QVector<FixPlan> plans = planFixes(problems, inv, &planStop);
+		if (planStop)
+			return;
+		QMetaObject::invokeMethod(
+			QCoreApplication::instance(),
+			[guard, done, plans = std::move(plans)]() {
+				if (guard && !planStop)
+					done(plans);
+			},
+			Qt::QueuedConnection);
+	});
+}
+
 void stopOrphanScan()
 {
 	std::lock_guard<std::mutex> lock(orphanMutex);
 	orphanStop = true;
+	planStop = true;
 	if (orphanWorker.joinable())
 		orphanWorker.join();
+	if (planWorker.joinable())
+		planWorker.join();
 }
 
 } // namespace spm

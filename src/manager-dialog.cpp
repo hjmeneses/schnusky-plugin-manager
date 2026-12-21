@@ -1446,10 +1446,22 @@ void ManagerDialog::fillProblems()
 // Hito 4: planear, confirmar y dejar en staging; el aplicador lo hace al cerrar OBS
 void ManagerDialog::startFix(const QVector<Problem> &list)
 {
-	QApplication::setOverrideCursor(Qt::WaitCursor);
-	const QVector<FixPlan> plans = planFixes(list, inventory_);
-	QApplication::restoreOverrideCursor();
+	// Program Files se lee en otro hilo; mientras, la pestaña no deja pedir otro arreglo
+	if (planning_)
+		return;
+	planning_ = true;
+	problems_->setEnabled(false);
+	QApplication::setOverrideCursor(Qt::BusyCursor);
+	planFixesAsync(list, inventory_, this, [this](const QVector<FixPlan> &plans) {
+		QApplication::restoreOverrideCursor();
+		problems_->setEnabled(true);
+		planning_ = false;
+		confirmFix(plans);
+	});
+}
 
+void ManagerDialog::confirmFix(const QVector<FixPlan> &plans)
+{
 	QVector<FixPlan> ready;
 	QStringList skipped;
 	for (const FixPlan &p : plans) {

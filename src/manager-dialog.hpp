@@ -18,6 +18,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #pragma once
 
+#include "health-fix.hpp"
 #include "inventory.hpp"
 #include "updater.hpp"
 
@@ -60,6 +61,8 @@ private:
 	void startRollback(const QString &module);
 	void startUpdateAll();
 	void startFix(const QVector<spm::Problem> &list);
+	void confirmFix(const QVector<spm::FixPlan> &plans);
+	bool planning_ = false;
 	void continueBulk(const QString &finished, const QString &error);
 	QString nameOf(const QString &module) const;
 	QStringList updatable() const;

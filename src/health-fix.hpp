@@ -26,6 +26,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QStringList>
 #include <QVector>
 
+#include <atomic>
 #include <functional>
 
 class QObject;
@@ -65,10 +66,15 @@ bool fixable(ProblemKind kind);
 // Lee cientos de MB: corre en su propio hilo y entrega el resultado a receiver en el hilo de Qt. Sin
 // resultado si receiver ya no existe o si se llamó a stopOrphanScan.
 void findOrphansAsync(const Inventory &inv, QObject *receiver, std::function<void(QVector<Problem>)> done);
-void stopOrphanScan(); // al cerrar OBS y al descargar el plugin
+void stopOrphanScan(); // al cerrar OBS y al descargar el plugin (también detiene planFixesAsync)
 
 // Varios a la vez: Program Files se lee una sola vez para saber qué usa cada plugin
-QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &inv);
+QVector<FixPlan> planFixes(const QVector<Problem> &problems, const Inventory &inv,
+			   const std::atomic<bool> *stop = nullptr);
+// Lo mismo en su propio hilo (Program Files pesa cientos de MB: en el hilo de Qt congelaba OBS). done corre en
+// el hilo de Qt, y no corre si receiver ya no existe o si se detuvo
+void planFixesAsync(const QVector<Problem> &problems, const Inventory &inv, QObject *receiver,
+		    std::function<void(QVector<FixPlan>)> done);
 
 bool scheduleFix(const FixPlan &plan, QString *error);
 
@@ -98,6 +104,8 @@ struct PluginBinary {
 	}
 };
 PluginBinary inspectPluginBinary(const QByteArray &data);
+// Lo mismo desde un archivo, mapeado en memoria (no se copia a RAM); vacío si no se puede abrir
+PluginBinary inspectPluginFile(const QString &path);
 // Vacío si sirve para esa versión de OBS; si no, "newer-obs" (compilado para un OBS más nuevo) o "qt5"
 // (de antes de OBS 28). Más viejo no es problema
 QString pluginBinaryProblem(const PluginBinary &bin, quint32 obsVersion);

@@ -564,10 +564,7 @@ static QString detectPluginModule(const QString &extracted, const QString &title
 		if (f.contains(QStringLiteral("32bit"), Qt::CaseInsensitive) ||
 		    f.contains(QStringLiteral("x86/"), Qt::CaseInsensitive))
 			continue;
-		QFile file(f);
-		if (file.size() > 256 * 1024 * 1024 || !file.open(QIODevice::ReadOnly))
-			continue;
-		if (!inspectPluginBinary(file.readAll()).plugin)
+		if (QFileInfo(f).size() > 256 * 1024 * 1024 || !inspectPluginFile(f).plugin)
 			continue;
 		const QString stem = QFileInfo(f).completeBaseName();
 		bool seen = false;
@@ -902,10 +899,8 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			// Un MSI o un .exe no se pueden revisar por dentro antes de instalarlos: cuentan su nombre y el foro
 			if (kind == QStringLiteral("msi") || kind == QStringLiteral("exe"))
 				break;
-			QFile dll(QDir(ready).filePath(module + QStringLiteral(".dll")));
-			const PluginBinary bin = dll.open(QIODevice::ReadOnly) ? inspectPluginBinary(dll.readAll())
-									       : PluginBinary();
-			dll.close();
+			const PluginBinary bin =
+				inspectPluginFile(QDir(ready).filePath(module + QStringLiteral(".dll")));
 			const QString problem = pluginBinaryProblem(bin, obs_get_version());
 			if (problem.isEmpty()) {
 				obs_log(LOG_INFO, "update for %s: %s is built for OBS %s%s",
