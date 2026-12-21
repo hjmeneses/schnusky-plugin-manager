@@ -553,6 +553,111 @@ void UpdateService::startWorker(std::function<void()> fn)
 	worker_ = std::thread(std::move(fn));
 }
 
+// "https://github.com/owner/repo/releases/tag/v1" -> "owner/repo"; vacío si no es una página de un repo de GitHub
+static QString githubRepoOfPage(const QString &url)
+{
+	static const QRegularExpression re(
+		QStringLiteral("^https://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?(?:[/?#]|$)"));
+	const auto m = re.match(url);
+	if (!m.hasMatch())
+		return {};
+	static const QStringList reserved{QStringLiteral("orgs"), QStringLiteral("users"), QStringLiteral("settings"),
+					  QStringLiteral("login"), QStringLiteral("apps"), QStringLiteral("marketplace")};
+	if (reserved.contains(m.captured(1).toLower()))
+		return {};
+	return m.captured(1) + QLatin1Char('/') + m.captured(2);
+}
+
+// Busca en el repo el release de esa versión (vacía: la última estable) y ordena sus archivos para este OBS.
+// Fuera de UpdateService: también lo usa una descarga del foro que manda a GitHub (SPEC.md, sección 9c)
+static Asset pickGithubAsset(const UpdateRequest &req, const QString &repo, const QString &version, bool preferMsi,
+			     const Settings &settings, const std::atomic_bool *cancel, QString *errorOut)
+{
+	QList<QPair<QByteArray, QByteArray>> headers{{"Accept", "application/vnd.github+json"},
+						     {"X-GitHub-Api-Version", "2022-11-28"}};
+	if (!settings.githubToken.isEmpty())
+		headers.append({"Authorization", "Bearer " + settings.githubToken.toUtf8()});
+	const HttpResponse r = httpGet(QStringLiteral("https://api.github.com/repos/") + repo +
+					       QStringLiteral("/releases?per_page=30"),
+				       headers, cancel);
+
+	Asset best;
+	QString error;
+	bool onlyInstallers = false;
+	QVector<QPair<int, AssetFile>> scored;
+	if (r.status != 200) {
+		error = r.status ? QStringLiteral("GitHub: HTTP %1").arg(r.status) : r.error;
+	} else {
+		const Version want = Version::parse(version);
+		for (const QJsonValue v : QJsonDocument::fromJson(r.body).array()) {
+			const QJsonObject rel = v.toObject();
+			if (rel.value(QStringLiteral("draft")).toBool())
+				continue;
+			QString tag = rel.value(QStringLiteral("tag_name")).toString();
+			Version ver = Version::parse(tag);
+			if (!ver.valid()) {
+				tag = rel.value(QStringLiteral("name")).toString();
+				ver = Version::parse(tag);
+			}
+			// Sin versión pedida (importar): la última estable
+			if (version.isEmpty()
+				    ? (!ver.valid() || rel.value(QStringLiteral("prerelease")).toBool())
+				    : compare(ver, want) != 0)
+				continue;
+			static const QRegularExpression number(
+				QStringLiteral("\\d+(\\.\\d+)*(-[0-9A-Za-z.-]+)?"));
+			best.version = version.isEmpty() ? number.match(tag).captured(0) : version;
+			for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
+				const QJsonObject asset = a.toObject();
+				const QString name = asset.value(QStringLiteral("name")).toString();
+				const int s = scoreAsset(name, obsMajor(), req.module, repo, preferMsi);
+				const QString lower = name.toLower();
+				if (lower.endsWith(QStringLiteral(".exe")) ||
+				    lower.endsWith(QStringLiteral(".msi")))
+					onlyInstallers = true;
+				if (s <= 0) {
+					// Solo para un OBS más nuevo: se dice, no se descarga (SPEC.md, sección 9c)
+					if (scoreAsset(name, 99, req.module, repo, preferMsi) > 0)
+						best.newerObs = qMax(best.newerObs, assetObsFrom(name));
+					continue;
+				}
+				AssetFile f;
+				f.name = name;
+				f.url = asset.value(QStringLiteral("browser_download_url")).toString();
+				f.size = qint64(asset.value(QStringLiteral("size")).toDouble());
+				f.msi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
+				const QString digest = asset.value(QStringLiteral("digest")).toString();
+				f.sha256 = digest.startsWith(QStringLiteral("sha256:")) ? digest.mid(7) : QString();
+				scored.append({s, f});
+			}
+			break;
+		}
+		std::stable_sort(scored.begin(), scored.end(),
+				 [](const auto &a, const auto &b) { return a.first > b.first; });
+		for (qsizetype i = 0; i < scored.size(); ++i) {
+			const AssetFile &f = scored[i].second;
+			if (i == 0) {
+				best.name = f.name;
+				best.url = f.url;
+				best.size = f.size;
+				best.sha256 = f.sha256;
+				best.msi = f.msi;
+			} else if (best.alternatives.size() < 2) {
+				best.alternatives.append(f);
+			}
+		}
+		if (best.url.isEmpty() && best.newerObs)
+			error = QString::fromUtf8(obs_module_text("Update.Error.NewerObs"))
+					.arg(best.newerObs)
+					.arg(obsMajor());
+		else if (best.url.isEmpty())
+			error = QString::fromUtf8(obs_module_text(onlyInstallers ? "Update.Error.OnlyInstaller"
+										 : "Update.Error.NoAsset"));
+	}
+	*errorOut = error;
+	return best;
+}
+
 bool UpdateService::resolve(const UpdateRequest &req)
 {
 	if (busy_)
@@ -577,87 +682,8 @@ bool UpdateService::resolve(const UpdateRequest &req)
 	}
 
 	startWorker([this, req, settings, preferMsi]() {
-		QList<QPair<QByteArray, QByteArray>> headers{{"Accept", "application/vnd.github+json"},
-							     {"X-GitHub-Api-Version", "2022-11-28"}};
-		if (!settings.githubToken.isEmpty())
-			headers.append({"Authorization", "Bearer " + settings.githubToken.toUtf8()});
-		const HttpResponse r = httpGet(QStringLiteral("https://api.github.com/repos/") + req.repo +
-						       QStringLiteral("/releases?per_page=30"),
-					       headers, &cancel_);
-
-		Asset best;
 		QString error;
-		bool onlyInstallers = false;
-		QVector<QPair<int, AssetFile>> scored;
-		if (r.status != 200) {
-			error = r.status ? QStringLiteral("GitHub: HTTP %1").arg(r.status) : r.error;
-		} else {
-			const Version want = Version::parse(req.version);
-			for (const QJsonValue v : QJsonDocument::fromJson(r.body).array()) {
-				const QJsonObject rel = v.toObject();
-				if (rel.value(QStringLiteral("draft")).toBool())
-					continue;
-				QString tag = rel.value(QStringLiteral("tag_name")).toString();
-				Version ver = Version::parse(tag);
-				if (!ver.valid()) {
-					tag = rel.value(QStringLiteral("name")).toString();
-					ver = Version::parse(tag);
-				}
-				// Sin versión pedida (importar): la última estable
-				if (req.version.isEmpty()
-					    ? (!ver.valid() || rel.value(QStringLiteral("prerelease")).toBool())
-					    : compare(ver, want) != 0)
-					continue;
-				static const QRegularExpression number(
-					QStringLiteral("\\d+(\\.\\d+)*(-[0-9A-Za-z.-]+)?"));
-				best.version = req.version.isEmpty() ? number.match(tag).captured(0) : req.version;
-				for (const QJsonValue a : rel.value(QStringLiteral("assets")).toArray()) {
-					const QJsonObject asset = a.toObject();
-					const QString name = asset.value(QStringLiteral("name")).toString();
-					const int s = scoreAsset(name, obsMajor(), req.module, req.repo, preferMsi);
-					const QString lower = name.toLower();
-					if (lower.endsWith(QStringLiteral(".exe")) ||
-					    lower.endsWith(QStringLiteral(".msi")))
-						onlyInstallers = true;
-					if (s <= 0) {
-						// Solo para un OBS más nuevo: se dice, no se descarga (SPEC.md, sección 9c)
-						if (scoreAsset(name, 99, req.module, req.repo, preferMsi) > 0)
-							best.newerObs = qMax(best.newerObs, assetObsFrom(name));
-						continue;
-					}
-					AssetFile f;
-					f.name = name;
-					f.url = asset.value(QStringLiteral("browser_download_url")).toString();
-					f.size = qint64(asset.value(QStringLiteral("size")).toDouble());
-					f.msi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
-					const QString digest = asset.value(QStringLiteral("digest")).toString();
-					f.sha256 = digest.startsWith(QStringLiteral("sha256:")) ? digest.mid(7) : QString();
-					scored.append({s, f});
-				}
-				break;
-			}
-			std::stable_sort(scored.begin(), scored.end(),
-					 [](const auto &a, const auto &b) { return a.first > b.first; });
-			for (qsizetype i = 0; i < scored.size(); ++i) {
-				const AssetFile &f = scored[i].second;
-				if (i == 0) {
-					best.name = f.name;
-					best.url = f.url;
-					best.size = f.size;
-					best.sha256 = f.sha256;
-					best.msi = f.msi;
-				} else if (best.alternatives.size() < 2) {
-					best.alternatives.append(f);
-				}
-			}
-			if (best.url.isEmpty() && best.newerObs)
-				error = QString::fromUtf8(obs_module_text("Update.Error.NewerObs"))
-						.arg(best.newerObs)
-						.arg(obsMajor());
-			else if (best.url.isEmpty())
-				error = QString::fromUtf8(obs_module_text(onlyInstallers ? "Update.Error.OnlyInstaller"
-											 : "Update.Error.NoAsset"));
-		}
+		const Asset best = pickGithubAsset(req, req.repo, req.version, preferMsi, settings, &cancel_, &error);
 
 		QMetaObject::invokeMethod(
 			this,
@@ -682,7 +708,11 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 {
 	if (busy_)
 		return false;
-	startWorker([this, req, asset]() {
+	const Settings settings = Settings::load();
+	bool preferMsi = false;
+	for (const InstallerRecord &rec : installerRecords(req))
+		preferMsi = preferMsi || rec.kind == QStringLiteral("msi");
+	startWorker([this, req, asset, settings, preferMsi]() {
 		const QString dir = QDir(stagingDir()).filePath(req.module);
 		QDir(dir).removeRecursively();
 		const QString downloads = QDir(dir).filePath(QStringLiteral("download"));
@@ -708,6 +738,10 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 		QVector<AssetFile> tries{{asset.name, asset.url, asset.size, asset.sha256, asset.msi}};
 		tries += asset.alternatives;
 		bool forumListed = false;
+		bool fromForum = asset.forum;
+		bool githubTried = false;
+		QString discoveredRepo; // la descarga del foro mandó a este repo de GitHub
+		QString discoveredVersion;
 		int newerObs = asset.newerObs;
 		QStringList rejected;
 		for (qsizetype i = 0; i < tries.size() && i < 3 && !cancel_; ++i) {
@@ -715,15 +749,42 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			QDir(dir).removeRecursively();
 			QDir().mkpath(downloads);
 			QDir().mkpath(extracted);
-			archive = QDir(downloads).filePath(asset.forum ? QStringLiteral("download.bin")
+			archive = QDir(downloads).filePath(fromForum ? QStringLiteral("download.bin")
 								       : QFileInfo(f.name).fileName());
 			assetName = f.name;
 			error.clear();
 
 			const HttpResponse r = httpDownload(f.url, archive, &cancel_, onProgress);
 			kind = f.msi ? QStringLiteral("msi") : QStringLiteral("zip");
-			if (!cancel_ && r.status == 200 && asset.forum) {
+			if (!cancel_ && r.status == 200 && fromForum) {
 				kind = sniff(archive);
+				// El foro manda a una página de GitHub: se resuelve como ese repo, con sus archivos ordenados
+				const QString redirected = githubRepoOfPage(r.finalUrl);
+				if (kind == QStringLiteral("html") && !redirected.isEmpty() && !githubTried) {
+					githubTried = true;
+					QString ghError;
+					Asset gh = pickGithubAsset(req, redirected, req.version, preferMsi, settings, &cancel_,
+								   &ghError);
+					// La versión del foro no siempre es la etiqueta del release: entonces la última estable
+					if (gh.url.isEmpty() && !req.version.isEmpty() && gh.newerObs == 0 && !cancel_)
+						gh = pickGithubAsset(req, redirected, QString(), preferMsi, settings, &cancel_,
+								     &ghError);
+					newerObs = qMax(newerObs, gh.newerObs);
+					obs_log(LOG_INFO, "update for %s: the forum links to github.com/%s (%s)",
+						req.module.toUtf8().constData(), redirected.toUtf8().constData(),
+						gh.url.isEmpty() ? ghError.toUtf8().constData() : gh.name.toUtf8().constData());
+					if (gh.url.isEmpty()) {
+						error = ghError;
+						break;
+					}
+					discoveredRepo = redirected;
+					discoveredVersion = gh.version;
+					fromForum = false;
+					tries = {{gh.name, gh.url, gh.size, gh.sha256, gh.msi}};
+					tries += gh.alternatives;
+					i = -1;
+					continue;
+				}
 				// "Choose file…": se ordenan sus archivos y se empieza otra vez con esa lista
 				if (kind == QStringLiteral("html") && !forumListed) {
 					forumListed = true;
@@ -819,11 +880,16 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 		if (error.isEmpty()) {
 			const bool msi = kind == QStringLiteral("msi");
-			const QString version = !req.version.isEmpty()     ? req.version
-						: !asset.version.isEmpty() ? asset.version
-									   : versionFromName(assetName);
+			const QString version = !discoveredVersion.isEmpty() ? discoveredVersion
+						: !req.version.isEmpty()     ? req.version
+						: !asset.version.isEmpty()   ? asset.version
+									     : versionFromName(assetName);
+			// Con el repo al que mandó el foro, el manifest lo nombra y las revisiones van directo a GitHub
+			UpdateRequest described = req;
+			if (described.repo.isEmpty())
+				described.repo = discoveredRepo;
 			if (!msi)
-				writeManifest(req, ready, version);
+				writeManifest(described, ready, version);
 			QList<QPair<QString, QString>> job{
 				{QStringLiteral("type"), msi ? QStringLiteral("msi") : QStringLiteral("update")},
 				{QStringLiteral("module"), req.module},
@@ -849,11 +915,20 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 		QMetaObject::invokeMethod(
 			this,
-			[this, module = req.module, error] {
+			[this, module = req.module, error, discoveredRepo] {
 				if (worker_.joinable())
 					worker_.join();
 				busy_ = false;
 				if (error.isEmpty()) {
+					// Queda como su fuente si no tenía una asignada (SPEC.md, sección 9c)
+					if (!discoveredRepo.isEmpty()) {
+						Sources sources = Sources::load();
+						if (!sources.byModule.contains(module)) {
+							sources.byModule.insert(module, QStringLiteral("https://github.com/") +
+												discoveredRepo);
+							sources.save();
+						}
+					}
 					obs_log(LOG_INFO, "update for %s prepared; applied when OBS closes",
 						module.toUtf8().constData());
 					emit prepared(module);

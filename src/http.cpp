@@ -28,6 +28,13 @@ namespace spm {
 
 namespace {
 
+QString effectiveUrl(CURL *curl)
+{
+	char *url = nullptr;
+	curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url);
+	return url ? QString::fromUtf8(url) : QString();
+}
+
 constexpr size_t kMaxBody = 16 * 1024 * 1024; // una página del foro pesa ~100 KB; esto es solo un tope
 
 size_t onBody(char *data, size_t size, size_t count, void *user)
@@ -116,6 +123,7 @@ HttpResponse httpGet(const QString &url, const QList<QPair<QByteArray, QByteArra
 	const CURLcode rc = curl_easy_perform(curl);
 	if (rc == CURLE_OK) {
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp.status);
+		resp.finalUrl = effectiveUrl(curl);
 	} else {
 		resp.error = QString::fromUtf8(errbuf[0] ? errbuf : curl_easy_strerror(rc));
 		resp.body.clear();
@@ -201,10 +209,12 @@ HttpResponse httpDownload(const QString &url, const QString &path, const std::at
 #endif
 
 	const CURLcode rc = curl_easy_perform(curl);
-	if (rc == CURLE_OK)
+	if (rc == CURLE_OK) {
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp.status);
-	else
+		resp.finalUrl = effectiveUrl(curl);
+	} else {
 		resp.error = QString::fromUtf8(errbuf[0] ? errbuf : curl_easy_strerror(rc));
+	}
 	curl_easy_cleanup(curl);
 	file.close();
 	if (resp.status != 200)

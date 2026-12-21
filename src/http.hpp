@@ -35,6 +35,7 @@ struct HttpResponse {
 	int rateRemaining = -1; // x-ratelimit-remaining de GitHub, -1 si no vino
 	qint64 rateReset = 0;   // x-ratelimit-reset: segundos Unix en que vuelve el cupo
 	QString error;
+	QString finalUrl; // después de seguir las redirecciones
 };
 
 // GET por HTTPS (SPEC.md, sección 11: solo HTTPS, solo GETs públicos). Bloquea: se llama desde el hilo
