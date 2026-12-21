@@ -22,7 +22,7 @@ Un plugin nativo (C++/Qt, base obs-plugintemplate como los demás) que:
 
 ## 3. No objetivos (v1)
 
-- Tienda/descubrimiento de plugins nuevos (buscar en GitHub). Posible v2.
+- Tienda/descubrimiento de plugins nuevos en la v1. Pasa a H5, solo desde el foro de OBS (sección 9c); buscar en GitHub sigue fuera.
 - Activar/desactivar módulos: ya lo hace el administrador de OBS.
 - Instalar en macOS/Linux. El código compila en las 3 plataformas (CI de la plantilla), pero instalar/actualizar es solo Windows en v1; en Linux/macOS solo inventario y chequeo.
 - Temas de OBS (StreamUP los revisa con `[THEME_CHECK]`).
@@ -130,6 +130,29 @@ Comparación de versiones: semver con prerelease; formatos de 1 a 4 números com
 - **Importar**: lee `plugins.json`, compara con lo instalado y ofrece instalar lo que falta con el mismo mecanismo de la sección 9 (staging y aplicar al cerrar OBS). Por defecto instala la última versión; opcionalmente la versión exportada, si su release todavía existe.
 - Los plugins sin fuente conocida se exportan igual y se marcan "instalar a mano".
 
+## 9c. Plugins nuevos (H5)
+
+Pestaña **"Nuevos"**: lo publicado en el foro de OBS en los últimos 30 días que sirve en este equipo y no está instalado.
+
+- **De dónde sale**: `resources/categories/obs-studio-plugins.6/?order=resource_date` (por fecha de publicación; `last_update` mezcla actualizaciones de plugins viejos). Una página (20 plugins) con caché de 24 h; salen ~3–4 por semana. Revisado el 2026-12-21: Trackspin (9 dic), Stream Notify (6 dic), Aeria Scene Sequencer (27 nov)…
+- **Filtro** con los campos de la página del recurso: *Supported Platforms* (Windows), *Supported Bit Versions* (64-bit), *Minimum OBS Studio Version* (≤ la versión de OBS en uso). Se muestran nombre, autor, fecha, descargas, *Source Code URL* y la descripción corta.
+- **Solo plugins del foro.** La moderación aprueba la publicación, lo que baja el riesgo, pero no lo deja en cero: no audita el binario, las actualizaciones posteriores no se vuelven a aprobar y muchas descargas apuntan fuera del foro (GitHub Releases).
+- **Marcas informativas, no bloqueos**: sin código fuente, menos de 100 descargas, publicado hace menos de 7 días.
+- **Un clic por plugin**: "Instalar", "Ver en el foro" y "No me interesa" (no vuelve a salir). Nunca en lote ni automático. Se instala con el mismo aplicador de la sección 9 (staging y aplicar al cerrar OBS), sin respaldo previo porque no hay nada que respaldar.
+- Se aceptan instaladores `.exe` si vienen de la página del foro o de su repo declarado, siempre abiertos a la vista y con confirmación (sección 11).
+- Lo instalado desde aquí queda en `sources.json` como "módulo → página del foro": así el plugin ya tiene fuente para sus actualizaciones.
+- Sin avisos al arrancar OBS: solo un número en la pestaña. Los detalles de un plugin muestran cuánto suma al arranque (del log), para que se vea su costo.
+
+**Que el archivo sea para esta versión de OBS** (vale también para las actualizaciones de la sección 9, que hoy eligen el archivo solo por el nombre: `obs30`, `obs28-32`…):
+
+1. **Antes de descargar**: el puntaje del nombre (sección 9.1) y el *Minimum OBS Studio Version* del foro. Con varios archivos y ninguno que se distinga, se pregunta en vez de adivinar.
+2. **Después de descargar, en el binario y sin cargarlo**: la DLL exporta `obs_module_ver()`, que devuelve la `LIBOBS_API_VER` con que se compiló. En MSVC es `mov eax, imm32; ret` (`B8 xx xx xx xx C3`), a veces tras un `jmp` del enlazado incremental; se lee de la tabla de exportaciones. Con las importaciones PE (sección 8) se ve si usa `Qt5Core.dll` o `Qt6Core.dll`. Se rechaza, sin tocar nada instalado:
+   - compilado para una versión **mayor** de OBS que la que corre (OBS no lo carga);
+   - **Qt5** con OBS 28 o más nuevo (es de antes del cambio a Qt6: no carga o se cae).
+   - Compilado para un OBS **más viejo** no es motivo de rechazo: en el equipo del usuario (2026-12-21) cargan bien plugins desde 26.1 (27.2.4 es la más común, 20 plugins) hasta 33.0.
+   - Si `obs_module_ver` no se puede leer (otro compilador: xObsBrowserAutoRefresh es .NET, 1 de 80), cuenta solo el nombre y el foro, y se dice.
+3. **Instaladores `.exe`**: no se pueden revisar por dentro antes de correrlos. Se revisa el nombre y el foro antes; al siguiente arranque se revisan la DLL instalada y el log (`Failed to load`), y si no sirve se ofrece desinstalar.
+
 ## 10. Configuración y datos
 
 Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
@@ -152,6 +175,7 @@ Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
 2. **H2 – Chequeo de versiones**: GitHub + catálogo + foro, regla de segunda fuente, canales, caché/ETag, `sources.json` editable, exportar `plugins.json`.
 3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI, lista de archivos, modo rescate, importar `plugins.json`.
 4. **H4 – Arreglos de salud** (hecho 2026-12-18): mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
+5. **H5 – Plugins nuevos y fuentes propias** (después de publicar 0.2.0): pestaña "Nuevos" (sección 9c), revisión de la versión de OBS en el binario para instalar y actualizar, y tabla propia módulo → fuente para depender menos del catálogo de StreamUP (hoy 72 de 112 plugins encuentran su fuente solo por él).
 
 Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
 
@@ -171,5 +195,7 @@ Agregar `data/manifest.json` a los 18 repos, **generado por CMake desde `buildsp
 7. "Actualización disponible" requiere segunda fuente (sección 7).
 8. Exportar/importar la lista de plugins (sección 9b) y modo rescate en el aplicador (sección 9.8).
 9. Descartado de la plática con ChatGPT: CLI propia, SQLite, tienda o descubrimiento de plugins nuevos en la v1, y app independiente en lugar de plugin (el modo rescate cubre el caso de OBS que no arranca).
+
+10. (2026-12-21) Descubrir plugins nuevos sí, como H5: solo del foro de OBS (aprobados: menos riesgo, nunca cero), un clic por plugin, `.exe` permitidos con confirmación, y validar que el archivo sea para la versión de OBS en uso.
 
 Sección 13 hecha el mismo día: `cmake/manifest.json.in` + `configure_file`/`target_add_resource` en los 18 repos.
