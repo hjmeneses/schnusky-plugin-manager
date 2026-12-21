@@ -1,0 +1,341 @@
+{
+  "3d-effect": {
+    "name": "3D Effect",
+    "repo": "exeldro/obs-3d-effect",
+    "forum": "https://obsproject.com/forum/resources/3d-effect.1692/"
+  },
+  "adjustment-layer": {
+    "name": "Adjustment Layer",
+    "forum": "https://obsproject.com/forum/resources/adjustment-layer.2394/"
+  },
+  "advanced-output-timer": {
+    "name": "Advanced Output Timer",
+    "repo": "marktheminer/advanced-output-timer",
+    "forum": "https://obsproject.com/forum/resources/advanced-output-timer.1900/"
+  },
+  "advanced-scene-switcher": {
+    "name": "Advanced Scene Switcher",
+    "repo": "WarmUpTill/SceneSwitcher",
+    "forum": "https://obsproject.com/forum/resources/advanced-scene-switcher.395/"
+  },
+  "audio-monitor": {
+    "name": "Audio Monitor",
+    "forum": "https://obsproject.com/forum/resources/audio-monitor.1186/"
+  },
+  "blur-filter-obs-plugin": {
+    "name": "Ashmanix Blur Filter",
+    "forum": "https://obsproject.com/forum/resources/ashmanix-blur-filter.1742/"
+  },
+  "browser-transition": {
+    "name": "Browser Transition",
+    "forum": "https://obsproject.com/forum/resources/browser-transition.1653/"
+  },
+  "color-monitor": {
+    "name": "Color Monitor",
+    "repo": "norihiro/obs-color-monitor",
+    "forum": "https://obsproject.com/forum/resources/color-monitor.1277/"
+  },
+  "dir-watch-media": {
+    "name": "Directory watch media",
+    "forum": "https://obsproject.com/forum/resources/directory-watch-media.801/"
+  },
+  "downstream-keyer": {
+    "name": "Downstream Keyer",
+    "repo": "exeldro/obs-downstream-keyer",
+    "forum": "https://obsproject.com/forum/resources/downstream-keyer.1254/"
+  },
+  "draw-dock": {
+    "name": "Draw",
+    "repo": "exeldro/obs-draw",
+    "forum": "https://obsproject.com/forum/resources/draw.2081/"
+  },
+  "dynamic-delay": {
+    "name": "Dynamic Delay",
+    "forum": "https://obsproject.com/forum/resources/dynamic-delay.1035/"
+  },
+  "filter-9slice": {
+    "name": "9-Slice Filter",
+    "forum": "https://obsproject.com/forum/resources/9-slice-filter-plugin.1662/"
+  },
+  "freeze-filter": {
+    "name": "Freeze Filter",
+    "forum": "https://obsproject.com/forum/resources/freeze-filter.950/"
+  },
+  "gradient-source": {
+    "name": "Gradient Source",
+    "forum": "https://obsproject.com/forum/resources/gradient-source.1172/"
+  },
+  "jrdockie": {
+    "name": "jrDockie",
+    "forum": "https://obsproject.com/forum/resources/jrdockie-save-and-load-window-and-dock-layouts.1955/"
+  },
+  "live-backgroundremoval-lite": {
+    "repo": "kaito-tokyo/live-backgroundremoval-lite"
+  },
+  "markdown": {
+    "name": "Markdown Source",
+    "forum": "https://obsproject.com/forum/resources/markdown-source.1764/"
+  },
+  "media-controls": {
+    "name": "Media Controls",
+    "forum": "https://obsproject.com/forum/resources/media-controls.1032/"
+  },
+  "media-playlist-source": {
+    "name": "Media Playlist Source",
+    "repo": "CodeYan01/media-playlist-source",
+    "forum": "https://obsproject.com/forum/resources/media-playlist-source.1765/"
+  },
+  "move-transition": {
+    "name": "Move",
+    "repo": "exeldro/obs-move-transition",
+    "forum": "https://obsproject.com/forum/resources/move.913/"
+  },
+  "muted-notification": {
+    "name": "Muted Notification",
+    "repo": "univrsal/muted-notification",
+    "forum": "https://obsproject.com/forum/resources/muted-notification.1706/"
+  },
+  "obs_scene_tree_view": {
+    "name": "Scene Tree View",
+    "repo": "DigitOtter/obs_scene_tree_view",
+    "forum": "https://obsproject.com/forum/resources/scene-tree-folder-plugin-for-obs-studio.1500/"
+  },
+  "obs-advanced-masks": {
+    "name": "Advanced Masks",
+    "repo": "FiniteSingularity/obs-advanced-masks",
+    "forum": "https://obsproject.com/forum/resources/advanced-masks.1856/"
+  },
+  "obs-async-source-duplication": {
+    "name": "Asynchronous Source Duplication",
+    "repo": "norihiro/obs-async-source-duplication",
+    "forum": "https://obsproject.com/forum/resources/asynchronous-source-duplication.1483/"
+  },
+  "obs-audio-pan-filter": {
+    "name": "Audio Pan Filter",
+    "repo": "norihiro/obs-audio-pan-filter",
+    "forum": "https://obsproject.com/forum/resources/audio-pan-filter.1042/"
+  },
+  "obs-backgroundremoval": {
+    "name": "Background Removal",
+    "repo": "royshil/obs-backgroundremoval",
+    "forum": "https://obsproject.com/forum/resources/background-removal-virtual-green-screen-low-light-enhance.1260/"
+  },
+  "obs-composite-blur": {
+    "name": "Composite Blur",
+    "repo": "FiniteSingularity/obs-composite-blur",
+    "forum": "https://obsproject.com/forum/resources/composite-blur.1780/"
+  },
+  "obs-doom-transition": {
+    "name": "Doom Transition",
+    "repo": "LucienHH/obs-doom-transition",
+    "forum": "https://obsproject.com/forum/resources/doom-transition.2024/"
+  },
+  "obs-frame-interleave-filter": {
+    "name": "Frame Interleave Filter",
+    "repo": "norihiro/obs-frame-interleave-filter",
+    "forum": "https://obsproject.com/forum/resources/frame-interleave-filter.1618/"
+  },
+  "obs-main-view-source": {
+    "name": "Main View Source",
+    "repo": "norihiro/obs-main-view-source",
+    "forum": "https://obsproject.com/forum/resources/main-view-source.1501/"
+  },
+  "obs-noise": {
+    "name": "Noise",
+    "repo": "FiniteSingularity/obs-noise",
+    "forum": "https://obsproject.com/forum/resources/noise.1916/"
+  },
+  "obs-ocr": {
+    "name": "OCR - Text Recognition & Detection",
+    "repo": "royshil/obs-ocr",
+    "forum": "https://obsproject.com/forum/resources/ocr-text-recognition-detection-built-in-obs.1866/"
+  },
+  "obs-plugin-countdown": {
+    "name": "Ashmanix Countdown Timer",
+    "forum": "https://obsproject.com/forum/resources/ashmanix-countdown-timer.1610/"
+  },
+  "obs-quick-access-utility": {
+    "name": "Quick Access Utility (QAU)",
+    "repo": "FiniteSingularity/obs-quick-access-utility",
+    "forum": "https://obsproject.com/forum/resources/quick-access-utility-qau.2002/"
+  },
+  "obs-retro-effects": {
+    "name": "Retro Effects",
+    "repo": "FiniteSingularity/obs-retro-effects",
+    "forum": "https://obsproject.com/forum/resources/retro-effects.1972/"
+  },
+  "obs-shaderfilter": {
+    "name": "OBS-Shaderfilter",
+    "repo": "exeldro/obs-shaderfilter",
+    "forum": "https://obsproject.com/forum/resources/obs-shaderfilter.1736/"
+  },
+  "obs-soundboard": {
+    "name": "Soundboard Dock",
+    "repo": "cg2121/obs-soundboard",
+    "forum": "https://obsproject.com/forum/resources/soundboard-dock.1470/"
+  },
+  "obs-source-search": {
+    "name": "Source Search Dock",
+    "repo": "TheTomCanuck/streaming-source-search-plugin",
+    "forum": "https://obsproject.com/forum/resources/source-search-dock.2315/"
+  },
+  "obs-stroke-glow-shadow": {
+    "name": "Stroke Glow Shadow",
+    "repo": "FiniteSingularity/obs-stroke-glow-shadow",
+    "forum": "https://obsproject.com/forum/resources/stroke-glow-shadow.1800/"
+  },
+  "obs-urlsource": {
+    "name": "URL/API Source",
+    "repo": "royshil/obs-urlsource",
+    "forum": "https://obsproject.com/forum/resources/url-api-source-live-data-media-and-ai-on-obs-made-simple.1756/"
+  },
+  "obs-vban": {
+    "name": "VBAN Audio Plugin",
+    "repo": "norihiro/obs-vban",
+    "forum": "https://obsproject.com/forum/resources/vban-audio.1623/"
+  },
+  "obs-vnc": {
+    "name": "VNC Source",
+    "repo": "norihiro/obs-vnc",
+    "forum": "https://obsproject.com/forum/resources/vnc-source.1000/"
+  },
+  "osi-branch-output": {
+    "name": "Branch Output",
+    "repo": "OPENSPHERE-Inc/branch-output",
+    "forum": "https://obsproject.com/forum/resources/branch-output-streaming-recording-filter-for-source-scene.1987/"
+  },
+  "pixel-art": {
+    "name": "Pixel Art",
+    "repo": "dspstanky/pixel-art",
+    "forum": "https://obsproject.com/forum/resources/pixel-art.1789/"
+  },
+  "record-rename": {
+    "name": "Record Rename",
+    "forum": "https://obsproject.com/forum/resources/record-rename.2134/"
+  },
+  "recursion-effect": {
+    "name": "Recursion Effect",
+    "forum": "https://obsproject.com/forum/resources/recursion-effect.1008/"
+  },
+  "reorderable-audio-mixer": {
+    "name": "Reorderable Audio Mixer",
+    "repo": "FwogStudios/reorderable-audio-mixer",
+    "forum": "https://obsproject.com/forum/resources/reorderable-audio-mixer.2312/"
+  },
+  "replay-source": {
+    "name": "Replay Source",
+    "repo": "exeldro/obs-replay-source",
+    "forum": "https://obsproject.com/forum/resources/replay-source.686/"
+  },
+  "RewardsTheater": {
+    "name": "RewardsTheater",
+    "repo": "gottagofaster236/RewardsTheater",
+    "forum": "https://obsproject.com/forum/resources/rewardstheater.1813/"
+  },
+  "scene-collection-manager": {
+    "name": "Scene Collection Manager",
+    "forum": "https://obsproject.com/forum/resources/scene-collection-manager.1434/"
+  },
+  "scene-notes-dock": {
+    "name": "Scene Notes Dock",
+    "forum": "https://obsproject.com/forum/resources/scene-notes-dock.1398/"
+  },
+  "shadertastic": {
+    "name": "Shadertastic",
+    "repo": "xurei/shadertastic",
+    "forum": "https://obsproject.com/forum/resources/shadertastic.2114/"
+  },
+  "shutdown-plugin": {
+    "name": "Shutdown Plugin",
+    "repo": "noris-plugins-for-obs/shutdown-plugin",
+    "forum": "https://obsproject.com/forum/resources/shutdown-plugin.1725/"
+  },
+  "source-clone": {
+    "name": "Source Clone",
+    "forum": "https://obsproject.com/forum/resources/source-clone.1632/"
+  },
+  "source-copy": {
+    "name": "Source Copy",
+    "repo": "exeldro/obs-source-copy",
+    "forum": "https://obsproject.com/forum/resources/source-copy.1261/"
+  },
+  "source-defaults": {
+    "name": "Source Defaults",
+    "repo": "CodeYan01/source-defaults",
+    "forum": "https://obsproject.com/forum/resources/source-defaults.1628/"
+  },
+  "source-dock": {
+    "name": "Source Dock",
+    "forum": "https://obsproject.com/forum/resources/source-dock.1317/"
+  },
+  "source-inspector-dock": {
+    "name": "Source Inspector Dock",
+    "repo": "prgmitchell/source-inspector-dock",
+    "forum": "https://obsproject.com/forum/resources/source-inspector-dock.2696/"
+  },
+  "source-profiler": {
+    "name": "Source Profiler",
+    "repo": "exeldro/obs-source-profiler"
+  },
+  "source-record": {
+    "name": "Source Record",
+    "repo": "exeldro/obs-source-record",
+    "forum": "https://obsproject.com/forum/resources/source-record.1285/"
+  },
+  "source-switcher": {
+    "name": "Source Switcher",
+    "repo": "exeldro/obs-source-switcher",
+    "forum": "https://obsproject.com/forum/resources/source-switcher.941/"
+  },
+  "spectralizer": {
+    "name": "spectralizer",
+    "repo": "univrsal/spectralizer",
+    "forum": "https://obsproject.com/forum/resources/spectralizer.861/"
+  },
+  "streamup-scene-as-transition": {
+    "name": "StreamUP Scene as Transition",
+    "forum": "https://obsproject.com/forum/resources/streamup-scene-as-transition.1704/"
+  },
+  "svg-source": {
+    "name": "SVG Source",
+    "repo": "FiniteSingularity/svg-source",
+    "forum": "https://obsproject.com/forum/resources/svg-source.2174/"
+  },
+  "text-pthread": {
+    "name": "Pthread Text",
+    "repo": "norihiro/obs-text-pthread",
+    "forum": "https://obsproject.com/forum/resources/pthread-text.1287/"
+  },
+  "time-warp-scan": {
+    "name": "Time Warp Scan",
+    "repo": "exeldro/obs-time-warp-scan",
+    "forum": "https://obsproject.com/forum/resources/time-warp-scan.1167/"
+  },
+  "transition-table": {
+    "name": "Transition Table",
+    "forum": "https://obsproject.com/forum/resources/transition-table.1174/"
+  },
+  "tuna": {
+    "name": "Tuna",
+    "repo": "univrsal/tuna",
+    "forum": "https://obsproject.com/forum/resources/tuna.843/"
+  },
+  "waveform": {
+    "name": "Waveform",
+    "repo": "phandasm/waveform",
+    "forum": "https://obsproject.com/forum/resources/waveform.1423/"
+  },
+  "win-capture-audio": {
+    "name": "win-capture-audio",
+    "repo": "bozbez/win-capture-audio",
+    "forum": "https://obsproject.com/forum/resources/win-capture-audio.1338/"
+  },
+  "xObsAsyncImageSource": {
+    "name": "xObsAsyncImageSource",
+    "forum": "https://obsproject.com/forum/resources/xobsasyncimagesource-asynchronous-image-source.1681/"
+  },
+  "xObsBrowserAutoRefresh": {
+    "name": "xObsBrowserAutoRefresh",
+    "forum": "https://obsproject.com/forum/resources/xobsbrowserautorefresh-timed-automatic-browser-source-refreshing.1677/"
+  }
+}

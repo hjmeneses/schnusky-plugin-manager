@@ -43,6 +43,9 @@ struct Settings {
 // módulo -> fuente: "owner/repo", "https://github.com/owner/repo" o la página del recurso en el foro
 struct Sources {
 	QHash<QString, QString> byModule;
+	// Tabla propia que viene con el plugin (data/sources.json): módulo -> {name, repo, forum}. Va después de
+	// lo asignado y antes del catálogo de StreamUP (SPEC.md, sección 7)
+	QHash<QString, QJsonObject> bundled;
 
 	static Sources load();
 	void save() const;

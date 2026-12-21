@@ -120,6 +120,14 @@ Sources Sources::load()
 {
 	Sources s;
 	s.byModule = toHash(readJson("sources.json"));
+	char *path = obs_module_file("sources.json");
+	QFile file(path ? QString::fromUtf8(path) : QString());
+	bfree(path);
+	if (file.open(QIODevice::ReadOnly)) {
+		const QJsonObject all = QJsonDocument::fromJson(file.readAll()).object();
+		for (auto it = all.constBegin(); it != all.constEnd(); ++it)
+			s.bundled.insert(it.key().toLower(), it.value().toObject());
+	}
 	return s;
 }
 

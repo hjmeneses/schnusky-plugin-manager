@@ -580,12 +580,15 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		// Fuentes: manifest -> sources.json -> catálogo (SPEC.md, sección 7)
 		const QJsonObject cat = catalogModules.value(item.module.toLower()).toObject();
 		const QString assigned = sources.byModule.value(item.module);
+		const QJsonObject own = sources.bundled.value(item.module.toLower());
 		QString repo = githubRepo(item.repository);
 		bool explicitRepo = !repo.isEmpty();
 		if (repo.isEmpty() && !githubRepo(assigned).isEmpty()) {
 			repo = githubRepo(assigned);
 			explicitRepo = true;
 		}
+		if (repo.isEmpty())
+			repo = githubRepo(own.value(QStringLiteral("repo")).toString());
 		if (repo.isEmpty()) {
 			for (const QString &key : {QStringLiteral("windows"), QStringLiteral("url")}) {
 				const QString r = githubRepo(cat.value(key).toString());
@@ -597,11 +600,15 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		}
 		QString forum = forumResource(assigned);
 		if (forum.isEmpty())
+			forum = forumResource(own.value(QStringLiteral("forum")).toString());
+		if (forum.isEmpty())
 			forum = forumResource(cat.value(QStringLiteral("url")).toString());
 		res.repo = repo;
 		res.forumUrl = forum;
 		res.catalogVersion = cat.value(QStringLiteral("version")).toString();
 		res.catalogName = cat.value(QStringLiteral("name")).toString();
+		if (res.catalogName.isEmpty())
+			res.catalogName = own.value(QStringLiteral("name")).toString();
 		const Version catalogVersion = Version::parse(res.catalogVersion);
 
 		QVector<Candidate> found;
