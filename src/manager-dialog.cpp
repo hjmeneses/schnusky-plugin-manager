@@ -702,6 +702,18 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		status_->setText(T("Update.Downloading").arg(nameOf(module)).arg(pct));
 	});
 	connect(updates, &UpdateService::prepared, this, [this](const QString &module) {
+		// Un plugin nuevo que resultó ser un instalador .exe: se pregunta otra vez, ya sabiendo qué es
+		auto *service = UpdateService::instance();
+		const QString real = service->preparedModule(module);
+		if (service->pendingType(real) == QStringLiteral("installer") &&
+		    QMessageBox::question(this, T("New.Confirm.Title"), T("New.Confirm.Installer").arg(nameOf(module)),
+					  QMessageBox::Yes | QMessageBox::Cancel,
+					  QMessageBox::Yes) != QMessageBox::Yes) {
+			service->cancelPending(real);
+			fillNew();
+			updateStatus();
+			return;
+		}
 		fillResults();
 		fillNew();
 		status_->setText(T("Update.Prepared").arg(nameOf(module)));

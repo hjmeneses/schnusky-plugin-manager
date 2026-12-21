@@ -853,7 +853,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 					assetName = QStringLiteral("%1 (%2)").arg(req.module, kind);
 				// msiexec y tar se fijan en la extensión
 				if (kind == QStringLiteral("msi") || kind == QStringLiteral("zip") ||
-				    kind == QStringLiteral("7z")) {
+				    kind == QStringLiteral("7z") || kind == QStringLiteral("exe")) {
 					const QString named =
 						QDir(downloads).filePath(req.module + QLatin1Char('.') + kind);
 					QFile::rename(archive, named);
@@ -868,12 +868,13 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			} else if (!f.sha256.isEmpty() &&
 				   sha256Of(archive).compare(f.sha256, Qt::CaseInsensitive) != 0) {
 				error = text("Update.Error.Checksum");
-			} else if (kind == QStringLiteral("exe")) {
+			} else if (kind == QStringLiteral("exe") && !req.detectModule) {
+				// Una actualización no corre instaladores; un plugin nuevo sí, a la vista (SPEC.md, 9c)
 				error = text("Update.Error.ForumInstaller");
 			} else if (kind != QStringLiteral("zip") && kind != QStringLiteral("7z") &&
-				   kind != QStringLiteral("msi")) {
+				   kind != QStringLiteral("msi") && kind != QStringLiteral("exe")) {
 				error = text("Update.Error.ForumNoFile");
-			} else if (kind != QStringLiteral("msi")) {
+			} else if (kind != QStringLiteral("msi") && kind != QStringLiteral("exe")) {
 				QByteArray listing;
 				if (runTar({QStringLiteral("-tf"), archive}, &listing, &error)) {
 					for (const QByteArray &line : listing.split('\n')) {
@@ -898,8 +899,8 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			if (!error.isEmpty())
 				break; // descarga o archivo roto: otro archivo no lo arregla
 
-			// Un MSI no se puede revisar por dentro antes de instalarlo: cuentan su nombre y el foro
-			if (kind == QStringLiteral("msi"))
+			// Un MSI o un .exe no se pueden revisar por dentro antes de instalarlos: cuentan su nombre y el foro
+			if (kind == QStringLiteral("msi") || kind == QStringLiteral("exe"))
 				break;
 			QFile dll(QDir(ready).filePath(module + QStringLiteral(".dll")));
 			const PluginBinary bin = dll.open(QIODevice::ReadOnly) ? inspectPluginBinary(dll.readAll())
@@ -934,8 +935,9 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			fail(error);
 
 		const bool msi = kind == QStringLiteral("msi");
-		// Instalación nueva con MSI: no se abre por dentro; el nombre del recurso del foro hace de módulo
-		if (error.isEmpty() && req.detectModule && msi) {
+		const bool exe = kind == QStringLiteral("exe");
+		// Instalación nueva con MSI o .exe: no se abre por dentro; el nombre del recurso del foro hace de módulo
+		if (error.isEmpty() && req.detectModule && (msi || exe)) {
 			static const QRegularExpression slug(QStringLiteral("/resources/([^/.]+)\\.\\d+"));
 			module = slug.match(req.forumUrl).captured(1);
 			if (module.isEmpty())
@@ -973,25 +975,32 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			described.module = module;
 			if (described.repo.isEmpty())
 				described.repo = discoveredRepo;
-			if (!msi)
+			if (!msi && !exe)
 				writeManifest(described, ready, version);
 			QList<QPair<QString, QString>> job{
-				{QStringLiteral("type"), msi ? QStringLiteral("msi") : QStringLiteral("update")},
+				{QStringLiteral("type"), msi   ? QStringLiteral("msi")
+							 : exe ? QStringLiteral("installer")
+							       : QStringLiteral("update")},
 				{QStringLiteral("module"), module},
 				{QStringLiteral("name"), req.displayName},
 				{QStringLiteral("version"), version},
 				{QStringLiteral("oldVersion"), req.installedVersion},
 				{QStringLiteral("asset"), assetName},
-				{msi ? QStringLiteral("msi") : QStringLiteral("ready"), native(msi ? archive : ready)},
+				{msi   ? QStringLiteral("msi")
+				 : exe ? QStringLiteral("installer")
+				       : QStringLiteral("ready"),
+				 native(msi || exe ? archive : ready)},
 				{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(module))},
 			};
 			for (const QString &p : currentInstallPaths(described))
 				job.append({QStringLiteral("remove"), p});
 			// Instaladores viejos de este plugin: su registro deja de valer (sección 9.5)
-			appendInstallerCleanup(described, job, msi);
+			if (!exe)
+				appendInstallerCleanup(described, job, msi);
 			if (writeJob(module, job, &error)) {
 				QDir(extracted).removeRecursively();
-				if (!msi) // solo queda ready/ y job.txt; el MSI se queda en download/ para el aplicador
+				if (!msi &&
+				    !exe) // solo queda ready/ y job.txt; el MSI o el .exe se quedan en download/
 					QDir(downloads).removeRecursively();
 			} else {
 				fail(error);
@@ -1017,6 +1026,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 							sources.save();
 						}
 					}
+					preparedAs_.insert(module, installed);
 					obs_log(LOG_INFO, "update for %s prepared as %s; applied when OBS closes",
 						module.toUtf8().constData(), installed.toUtf8().constData());
 					emit prepared(module);

@@ -21,6 +21,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "inventory.hpp"
 
 #include <QDateTime>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QPair>
@@ -127,7 +128,9 @@ public:
 
 	QStringList pendingModules() const;
 	QString pendingVersion(const QString &module) const;
-	QString pendingType(const QString &module) const; // update, msi, rollback, move, clean
+	QString pendingType(const QString &module) const; // update, msi, installer, rollback, move, clean
+	// Una instalación nueva se prepara con una clave provisional: el módulo con que quedó (o la misma clave)
+	QString preparedModule(const QString &key) const { return preparedAs_.value(key, key); }
 	void cancelPending(const QString &module);
 
 	QVector<Backup> backups(const QString &module) const;
@@ -154,6 +157,7 @@ private:
 	std::thread worker_;
 	std::atomic_bool cancel_{false};
 	bool busy_ = false;
+	QHash<QString, QString> preparedAs_;
 };
 
 // Elige el zip de Windows x64 de un release (expuesto para probarlo aparte)

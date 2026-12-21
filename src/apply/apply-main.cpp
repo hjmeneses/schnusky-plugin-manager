@@ -414,6 +414,28 @@ Outcome runJob(const Job &job, const fs::path &backups)
 		return {false, "the downloaded installer is missing; nothing was changed"};
 	if (type == "rollback" && !fs::is_regular_file(fs::path(widen(job.get("backup"))) / L"restore.txt", check))
 		return {false, "the backup is missing; nothing was changed"};
+	// Instalador .exe de un plugin nuevo (SPEC.md, sección 9c): se abre a la vista, nunca en silencio, y él
+	// mismo pide permiso si lo necesita. No hay nada que respaldar: el plugin no estaba
+	if (type == "installer") {
+		const fs::path exe = widen(job.get("installer"));
+		if (!fs::is_regular_file(exe, check))
+			return {false, "the downloaded installer is missing; nothing was changed"};
+		SHELLEXECUTEINFOW sei{};
+		sei.cbSize = sizeof(sei);
+		sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+		sei.lpVerb = L"open";
+		sei.lpFile = exe.c_str();
+		sei.nShow = SW_SHOWNORMAL;
+		if (!ShellExecuteExW(&sei) || !sei.hProcess)
+			return {false, "the installer did not start (" + std::to_string(GetLastError()) + ")"};
+		WaitForSingleObject(sei.hProcess, INFINITE);
+		DWORD code = 0;
+		GetExitCodeProcess(sei.hProcess, &code);
+		CloseHandle(sei.hProcess);
+		if (code != 0)
+			return {false, "the installer returned " + std::to_string(code) + " (cancelled or failed)"};
+		return {true, "the installer finished; OBS checks the plugin when it starts"};
+	}
 	// move: el formato nuevo se arma aparte con copias; si algo falta o no se copia, no se tocó nada
 	const fs::path ready = type == "move" ? job.dir / L"ready" : fs::path(widen(job.get("ready")));
 	if (type == "move") {
