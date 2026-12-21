@@ -61,8 +61,9 @@ Se resuelve la fuente por módulo, en este orden:
 
 1. `manifest.json` → `urls.repository` si es GitHub.
 2. Archivo local de mapeo `plugin_config/schnusky-plugin-manager/sources.json` (módulo → repo o URL), editable desde la UI. Se precarga con nuestros 18 repos.
-3. Catálogo de StreamUP (`https://api.streamup.tips/plugins`, JSON público): `version`, `downloads.windows`, `url` del foro. Si `downloads.windows` es de GitHub Releases, se usa ese repo.
-4. Página del recurso en el foro de OBS (`obsproject.com/forum/resources/<slug>.<id>/`), tomada del `url` del catálogo o de `sources.json`. La versión viene en el título: `<h1 class="p-title-value">… <span class="u-muted">2.0</span></h1>`. Una petición por plugin, solo al revisar.
+3. **Tabla propia** `data/sources.json` (H5, 2026-12-21), que viaja con el plugin: módulo → nombre, repo y página del foro. 73 plugins de terceros, comprobados uno por uno (páginas renombradas y repos mudados ya corregidos). Sin el catálogo de StreamUP, estos siguen teniendo fuente.
+4. Catálogo de StreamUP (`https://api.streamup.tips/plugins`, JSON público): `version`, `downloads.windows`, `url` del foro. Si `downloads.windows` es de GitHub Releases, se usa ese repo.
+5. Página del recurso en el foro de OBS (`obsproject.com/forum/resources/<slug>.<id>/`), tomada de `sources.json` (del usuario o la propia) o del `url` del catálogo. La versión viene en el título: `<h1 class="p-title-value">… <span class="u-muted">2.0</span></h1>`. Una petición por plugin, solo al revisar.
 
 Con un repo de GitHub: `GET /repos/{r}/releases` (sin autenticación, 60 peticiones/hora; se guarda ETag y se responde con 304 para no gastar cupo). Token de GitHub opcional en ajustes.
 
@@ -153,8 +154,9 @@ Pestaña **"Nuevos"**: lo publicado en el foro de OBS en los últimos 30 días q
    - Si `obs_module_ver` no se puede leer (otro compilador: xObsBrowserAutoRefresh es .NET, 1 de 80), cuenta solo el nombre y el foro, y se dice.
    - **Igual en GitHub**: un release suele traer varios artefactos (`obs27`, `obs28`, `obs30`, `obs32`, `obs33`…), y el nombre a veces no lo dice o lo dice mal. Se ordenan todos por puntaje (sección 9.1, el que cubre esta versión de OBS primero, luego el más nuevo de los anteriores) y se revisa el binario del elegido. **Si el binario no sirve, se prueba el siguiente** del mismo release, hasta 3 descargas. Si ninguno sirve, se avisa "este release no trae archivo para OBS X" y no se instala nada.
    - **Lo que pide un OBS más nuevo se muestra, pero no se descarga**: si el release (o la página del foro) trae un artefacto para una versión de OBS mayor que la que corre, aparece en los detalles del plugin y en la tabla como "versión X.Y para OBS 33 (tienes 32)", sin botón de instalar. Si es lo único que hay, el estado es "requiere OBS más nuevo" en lugar de "actualización disponible", y el contador del menú no lo cuenta. Así se sabe que conviene actualizar OBS sin arriesgar una instalación que no carga.
-   - **Descarga del foro que manda a GitHub**: hoy la redirección no se sigue (sección 9.8). Si apunta a `github.com/<dueño>/<repo>/releases…`, se resuelve como ese repo: se usa el release que corresponde a la versión del foro y se eligen sus artefactos como arriba. El repo queda en `sources.json` para las siguientes revisiones. Cualquier otro sitio sigue sin seguirse.
-3. **Instaladores `.exe`**: no se pueden revisar por dentro antes de correrlos. Se revisa el nombre y el foro antes; al siguiente arranque se revisan la DLL instalada y el log (`Failed to load`), y si no sirve se ofrece desinstalar.
+   - **Descarga del foro que manda a GitHub** (antes la redirección no se seguía, sección 9.8; el 2026-12-21, 8 de 25 recursos revisados mandan así a `releases/tag/…`). Si apunta a `github.com/<dueño>/<repo>/releases…`, se resuelve como ese repo: se usa el release que corresponde a la versión del foro y se eligen sus artefactos como arriba. El repo queda en `sources.json` para las siguientes revisiones. Cualquier otro sitio sigue sin seguirse.
+   - **Instalar algo que no está** (pestaña "Nuevos"): el módulo no se sabe hasta abrir el archivo. Se descarga con una clave provisional (`forum-<id>`), el módulo es la DLL de 64 bits que exporta `obs_module_load` (con varias, la que se parece al título; si ninguna se distingue, error) y la carpeta de staging se renombra. Con MSI o `.exe` el módulo toma el nombre del recurso del foro.
+3. **Instaladores `.exe`**: no se pueden revisar por dentro antes de correrlos. Solo para plugins nuevos (una actualización no corre `.exe`): el diálogo vuelve a preguntar ya sabiendo que es un instalador, y el aplicador lo abre a la vista al cerrar OBS (trabajo `installer`, `ShellExecuteEx`; él pide permiso si lo necesita) y anota su código de salida. Se revisa el nombre y el foro antes; al siguiente arranque se revisan la DLL instalada y el log (`Failed to load`), y si no sirve se ofrece desinstalar.
 
 ## 10. Configuración y datos
 
@@ -178,7 +180,7 @@ Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
 2. **H2 – Chequeo de versiones**: GitHub + catálogo + foro, regla de segunda fuente, canales, caché/ETag, `sources.json` editable, exportar `plugins.json`.
 3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI, lista de archivos, modo rescate, importar `plugins.json`.
 4. **H4 – Arreglos de salud** (hecho 2026-12-18): mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
-5. **H5 – Plugins nuevos y fuentes propias** (después de publicar 0.2.0): pestaña "Nuevos" (sección 9c), revisión de la versión de OBS en el binario para instalar y actualizar, y tabla propia módulo → fuente para depender menos del catálogo de StreamUP (hoy 72 de 112 plugins encuentran su fuente solo por él).
+5. **H5 – Plugins nuevos y fuentes propias** (programado 2026-12-21 en 5 partes, falta probarlo en OBS): pestaña "Nuevos" (sección 9c), revisión de la versión de OBS en el binario para instalar y actualizar, y tabla propia módulo → fuente para depender menos del catálogo de StreamUP (hoy 72 de 112 plugins encuentran su fuente solo por él).
 
 Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
 
