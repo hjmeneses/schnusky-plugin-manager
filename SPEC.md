@@ -181,6 +181,7 @@ Todo en `%APPDATA%\obs-studio\plugin_config\schnusky-plugin-manager\`:
 3. **H3 – Instalar/actualizar**: staging, aplicador al cerrar OBS, respaldos, vuelta atrás, MSI, lista de archivos, modo rescate, importar `plugins.json`.
 4. **H4 – Arreglos de salud** (hecho 2026-12-18): mover legado y los ~80 plugins de terceros de `Program Files` a ProgramData, quitar duplicados y restos, con respaldo.
 5. **H5 – Plugins nuevos y fuentes propias** (programado 2026-12-21 en 5 partes, falta probarlo en OBS): pestaña "Nuevos" (sección 9c), revisión de la versión de OBS en el binario para instalar y actualizar, y tabla propia módulo → fuente para depender menos del catálogo de StreamUP (hoy 72 de 112 plugins encuentran su fuente solo por él).
+6. **H6 – Leer el catálogo propio** (propuesto 2026-12-21, sin programar): repo aparte `schnusky-plugin-catalog`, cuya Action publica cada 6 h un `v1/catalog.json` con la última versión de cada plugin, llave por ID del foro (`forum:913`) y el módulo como dato (`modules: ["move-transition"]`). El plugin lo lee con ETag, usa el modo directo actual si tiene más de 48 h o falla, empaqueta una copia al compilar (reemplaza `data/sources.json`, que se muda allá), pone al administrador fijo arriba si está viejo y avisa si el catálogo trae `retire`. Detalle en la SPEC de ese repo, sección 9. Va después de que el catálogo lleve unos días sin fallas.
 
 Al terminar H2 se puede desactivar StreamUP y medir el arranque contra el log de hoy (hueco de ~37 s).
 
