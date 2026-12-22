@@ -62,6 +62,36 @@ if(WIN32)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE version)
 endif()
 
+# Copia incluida del catálogo de versiones (H6; SPEC del catálogo, sección 9.4): para el primer arranque sin red,
+# como mapa del modo directo y como referencia de las fuentes. Viaja en data/ con el resto. En el CI se baja
+# siempre; en local, solo si falta
+set(_catalog "${CMAKE_CURRENT_SOURCE_DIR}/data/catalog.json")
+if(DEFINED ENV{CI} OR NOT EXISTS "${_catalog}")
+  file(
+    DOWNLOAD
+      "https://raw.githubusercontent.com/hjmeneses/schnusky-plugin-catalog/data/v1/catalog.json"
+      "${_catalog}.tmp"
+    STATUS _catalog_status
+    TLS_VERIFY ON
+  )
+  list(GET _catalog_status 0 _catalog_code)
+  set(_catalog_schema "")
+  if(_catalog_code EQUAL 0)
+    file(READ "${_catalog}.tmp" _catalog_text)
+    string(JSON _catalog_schema ERROR_VARIABLE _catalog_error GET "${_catalog_text}" schema)
+  endif()
+  if(_catalog_schema MATCHES "^1\\.")
+    file(RENAME "${_catalog}.tmp" "${_catalog}")
+    message(STATUS "catalog.json: formato ${_catalog_schema}")
+  else()
+    file(REMOVE "${_catalog}.tmp")
+    if(DEFINED ENV{CI})
+      message(FATAL_ERROR "No se pudo bajar el catálogo de versiones (${_catalog_status})")
+    endif()
+    message(WARNING "No se pudo bajar el catálogo de versiones; el plugin queda sin copia incluida")
+  endif()
+endif()
+
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
 configure_file(cmake/manifest.json.in manifest.json @ONLY)

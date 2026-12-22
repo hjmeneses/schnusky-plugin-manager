@@ -29,3 +29,6 @@
 !/TESTING.md
 !/.gates.json
 !/SPEC.md
+
+# Copia incluida del catálogo de versiones: la baja CMake al configurar (CMakeLists.txt)
+/data/catalog.json

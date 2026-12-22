@@ -10,7 +10,7 @@ Plugin nativo para **OBS Studio** (C++ y Qt) que reúne lo que hoy hacen a media
 
 - **Inventario** de todos los plugins cargados y de dónde vienen (núcleo, formato nuevo, formato legado, `Program Files`).
 - **Versión instalada confiable**: primero el `manifest.json` del plugin, después el log de OBS (leído una sola vez) y la versión de la DLL; si nada responde, dice "desconocida" en vez de adivinar.
-- **Versiones nuevas** desde GitHub Releases y el foro de OBS, con canal beta para los plugins que ya tienes en beta. Trae su propia tabla de dónde revisar ~70 plugins conocidos; el catálogo de StreamUP queda como último recurso.
+- **Versiones nuevas** desde GitHub Releases y el foro de OBS, con canal beta para los plugins que ya tienes en beta. Las versiones salen de un catálogo propio ([schnusky-plugin-catalog](https://github.com/hjmeneses/schnusky-plugin-catalog)) que una Action actualiza cada 6 h con todo el foro de OBS: una sola descarga en vez de una petición por plugin. Si el catálogo falla o tiene más de 48 h, revisa cada plugin directo en GitHub y el foro; el catálogo de StreamUP queda como último recurso.
 - **Solo lo que sirve para tu OBS**: antes de instalar revisa en la DLL para qué versión de OBS y de Qt se compiló; si un release trae varios archivos (`obs30`, `obs32`…) elige el correcto, y lo que pide un OBS más nuevo se muestra sin dejar instalarlo.
 - **Plugins nuevos**: la pestaña "Nuevos" lista lo publicado en el foro el último mes que sirve en Windows de 64 bits y no tienes, con notas (sin código fuente, pocas descargas, muy reciente) y un clic para instalar.
 - **Instalar y actualizar** con respaldo y vuelta atrás, aplicado al cerrar OBS y siempre en el formato nuevo de OBS 32+.
@@ -49,7 +49,7 @@ A native **OBS Studio** plugin (C++ and Qt) that combines what OBS's own plugin 
 
 - **Inventory** of every loaded plugin and where it comes from (core, new layout, legacy layout, `Program Files`).
 - **Reliable installed version**: the plugin's `manifest.json` first, then the OBS log (read once) and the DLL version; if nothing answers it says "unknown" instead of guessing.
-- **New versions** from GitHub Releases and the OBS forum, with a beta channel for plugins you already run in beta. It ships its own table of where to check ~70 well-known plugins; StreamUP's catalog is only a last resort.
+- **New versions** from GitHub Releases and the OBS forum, with a beta channel for plugins you already run in beta. Versions come from its own catalog ([schnusky-plugin-catalog](https://github.com/hjmeneses/schnusky-plugin-catalog)), which an Action refreshes every 6 hours with the whole OBS forum: one download instead of one request per plugin. If the catalog fails or is older than 48 hours, it checks each plugin directly on GitHub and the forum; StreamUP's catalog is only a last resort.
 - **Only what fits your OBS**: before installing it reads from the DLL which OBS and Qt version it was built for; when a release ships several files (`obs30`, `obs32`…) it picks the right one, and builds that need a newer OBS are shown but cannot be installed.
 - **New plugins**: the "New" tab lists what was published on the forum in the last month that runs on 64-bit Windows and you do not have yet, with notes (no source code, few downloads, very recent) and one click to install.
 - **Install and update** with backup and rollback, applied when OBS closes and always in the OBS 32+ layout.

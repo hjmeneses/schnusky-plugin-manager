@@ -72,6 +72,7 @@ private:
 	bool requestOf(const QString &module, spm::UpdateRequest *req) const;
 	void openSettings();
 	void updateTabControls();
+	void updateCatalogBanner();
 	void updateHealthTab();
 	void fillNew();
 	void installNew(const spm::NewPlugin &plugin);
@@ -84,6 +85,11 @@ private:
 	int hoverCol_ = -1;
 	QFrame *banner_ = nullptr;
 	QLabel *bannerText_ = nullptr;
+	// El administrador mismo desactualizado, o el catálogo que avisa que se retira (SPEC del catálogo, 9.6):
+	// fijo arriba, no una fila más de la tabla que el orden puede mandar abajo
+	QFrame *catalogBanner_ = nullptr;
+	QLabel *catalogText_ = nullptr;
+	QPushButton *catalogUpdate_ = nullptr;
 	QLabel *status_ = nullptr;
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;

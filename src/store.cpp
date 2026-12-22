@@ -94,6 +94,7 @@ Settings Settings::load()
 		s.dismissedNew.insert(v.toString());
 	for (const QJsonValue v : obj.value(QStringLiteral("storeOnlyNew")).toArray())
 		s.storeOnlyNew.insert(v.toString());
+	s.forceDirect = obj.value(QStringLiteral("forceDirect")).toBool(false);
 	return s;
 }
 
@@ -121,20 +122,70 @@ void Settings::save() const
 	for (const QString &id : storeIds)
 		store.append(id);
 	obj.insert(QStringLiteral("storeOnlyNew"), store);
+	obj.insert(QStringLiteral("forceDirect"), forceDirect);
 	writeJson("settings.json", obj);
+}
+
+QJsonObject indexCatalog(const QJsonObject &catalog)
+{
+	auto channel = [](const QJsonValue &v) {
+		const QJsonObject c = v.toObject();
+		QJsonObject out;
+		if (c.value(QStringLiteral("version")).toString().isEmpty())
+			return out;
+		out.insert(QStringLiteral("version"), c.value(QStringLiteral("version")));
+		out.insert(QStringLiteral("from"), c.value(QStringLiteral("from")));
+		return out;
+	};
+	QJsonObject byModule;
+	const QJsonObject plugins = catalog.value(QStringLiteral("plugins")).toObject();
+	for (auto it = plugins.constBegin(); it != plugins.constEnd(); ++it) {
+		const QJsonObject p = it.value().toObject();
+		const QJsonArray modules = p.value(QStringLiteral("modules")).toArray();
+		if (modules.isEmpty())
+			continue;
+		QJsonObject e;
+		e.insert(QStringLiteral("key"), it.key());
+		e.insert(QStringLiteral("name"), p.value(QStringLiteral("name")));
+		e.insert(QStringLiteral("repo"), p.value(QStringLiteral("repo")).toString());
+		e.insert(QStringLiteral("forum"), p.value(QStringLiteral("forum")).toString());
+		e.insert(QStringLiteral("curated"), p.value(QStringLiteral("curated")).toBool());
+		// "31.1.1" -> 31: lo que se compara es la versión mayor de OBS
+		const int minObs = p.value(QStringLiteral("minObs")).toString().section(QLatin1Char('.'), 0, 0).toInt();
+		if (minObs > 0)
+			e.insert(QStringLiteral("minObs"), minObs);
+		const QJsonObject stable = channel(p.value(QStringLiteral("stable")));
+		const QJsonObject beta = channel(p.value(QStringLiteral("beta")));
+		if (!stable.isEmpty())
+			e.insert(QStringLiteral("stable"), stable);
+		if (!beta.isEmpty())
+			e.insert(QStringLiteral("beta"), beta);
+		for (const QJsonValue m : modules) {
+			const QString module = m.toString().toLower();
+			if (module.isEmpty())
+				continue;
+			const QJsonObject prev = byModule.value(module).toObject();
+			if (!prev.isEmpty() && (prev.value(QStringLiteral("curated")).toBool() ||
+						!e.value(QStringLiteral("curated")).toBool()))
+				continue;
+			byModule.insert(module, e);
+		}
+	}
+	return byModule;
 }
 
 Sources Sources::load()
 {
 	Sources s;
 	s.byModule = toHash(readJson("sources.json"));
-	char *path = obs_module_file("sources.json");
+	char *path = obs_module_file("catalog.json");
 	QFile file(path ? QString::fromUtf8(path) : QString());
 	bfree(path);
 	if (file.open(QIODevice::ReadOnly)) {
 		const QJsonObject all = QJsonDocument::fromJson(file.readAll()).object();
-		for (auto it = all.constBegin(); it != all.constEnd(); ++it)
-			s.bundled.insert(it.key().toLower(), it.value().toObject());
+		s.bundled = indexCatalog(all);
+		s.bundledGenerated =
+			QDateTime::fromString(all.value(QStringLiteral("generated")).toString(), Qt::ISODate);
 	}
 	return s;
 }
@@ -162,6 +213,7 @@ Cache Cache::load()
 	c.lastCheck = QDateTime::fromString(obj.value(QStringLiteral("lastCheck")).toString(), Qt::ISODate);
 	c.githubRemaining = obj.value(QStringLiteral("githubRemaining")).toInt(-1);
 	c.githubReset = QDateTime::fromString(obj.value(QStringLiteral("githubReset")).toString(), Qt::ISODate);
+	c.catalogState = obj.value(QStringLiteral("catalogState")).toObject();
 	return c;
 }
 
@@ -184,6 +236,8 @@ void Cache::save() const
 		obj.insert(QStringLiteral("githubRemaining"), githubRemaining);
 		obj.insert(QStringLiteral("githubReset"), githubReset.toString(Qt::ISODate));
 	}
+	if (!catalogState.isEmpty())
+		obj.insert(QStringLiteral("catalogState"), catalogState);
 	writeJson("cache.json", obj);
 }
 

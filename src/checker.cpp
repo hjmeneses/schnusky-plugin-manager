@@ -36,6 +36,11 @@ namespace spm {
 namespace {
 
 const QString kCatalogUrl = QStringLiteral("https://api.streamup.tips/plugins");
+// Catálogo propio: la Action de hjmeneses/schnusky-plugin-catalog lo publica cada 6 h (H6)
+const QString kOwnCatalog =
+	QStringLiteral("https://raw.githubusercontent.com/hjmeneses/schnusky-plugin-catalog/data/v1/catalog.json");
+constexpr qint64 kOwnCatalogTtl = 60 * 60;     // con ETag: casi siempre un 304
+constexpr qint64 kCatalogAlive = 48 * 60 * 60; // más viejo que esto: modo directo (SPEC del catálogo, 9.3)
 // Los 20 plugins del foro actualizados más recientemente, con su versión en el título (SPEC.md, sección 7)
 const QString kForumLatest = QStringLiteral("https://obsproject.com/forum/plugins/?order=last_update");
 // Los 20 publicados más recientemente (~1 mes), para la pestaña de nuevos (SPEC.md, sección 9c)
@@ -97,6 +102,22 @@ bool parseCatalog(const QByteArray &body, QJsonObject &out)
 		byModule.insert(module.toLower(), e);
 	}
 	out.insert(QStringLiteral("modules"), byModule);
+	return true;
+}
+
+// Catálogo propio, formato 1.x (un 2.x es otro archivo, v2/: este cliente no lo entiende). Se guarda ya
+// indexado por módulo, sin los demás campos: el archivo entero pesa ~600 KB
+bool parseOwnCatalog(const QByteArray &body, QJsonObject &out)
+{
+	const QJsonObject doc = QJsonDocument::fromJson(body).object();
+	if (!doc.value(QStringLiteral("schema")).toString().startsWith(QStringLiteral("1.")))
+		return false;
+	const QString generated = doc.value(QStringLiteral("generated")).toString();
+	if (!QDateTime::fromString(generated, Qt::ISODate).isValid())
+		return false;
+	out.insert(QStringLiteral("generated"), generated);
+	out.insert(QStringLiteral("retire"), doc.value(QStringLiteral("retire")));
+	out.insert(QStringLiteral("modules"), indexCatalog(doc));
 	return true;
 }
 
@@ -485,6 +506,8 @@ QJsonObject CheckResult::toJson() const
 		o.insert(QStringLiteral("newerVersion"), newerVersion);
 		o.insert(QStringLiteral("newerObs"), newerObs);
 	}
+	if (!sourceBefore.isEmpty())
+		o.insert(QStringLiteral("sourceBefore"), sourceBefore);
 	return o;
 }
 
@@ -503,6 +526,7 @@ CheckResult CheckResult::fromJson(const QJsonObject &o)
 	r.note = o.value(QStringLiteral("note")).toString();
 	r.newerVersion = o.value(QStringLiteral("newerVersion")).toString();
 	r.newerObs = o.value(QStringLiteral("newerObs")).toInt();
+	r.sourceBefore = o.value(QStringLiteral("sourceBefore")).toString();
 	return r;
 }
 
@@ -549,12 +573,45 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 {
 	CheckOutput out;
 	Fetcher fetcher(cache, settings, force, cancel);
+	const QDateTime now = QDateTime::currentDateTimeUtc();
+	const int obsNow = currentObsMajor();
 
-	const Fetch catalog = fetcher.get(kCatalogUrl, kTtlSeconds, false, parseCatalog);
+	// Catálogo propio (H6). Vivo: se pudo leer (o hay copia guardada) y tiene menos de 48 h. Si no, modo
+	// directo como antes, con el último catálogo bueno (o la copia incluida) como mapa módulo -> fuente
+	Fetch ownFetch;
+	if (!settings.forceDirect)
+		ownFetch = fetcher.get(kOwnCatalog, kOwnCatalogTtl, false, parseOwnCatalog);
+	const QDateTime generated =
+		QDateTime::fromString(ownFetch.data.value(QStringLiteral("generated")).toString(), Qt::ISODate);
+	const bool live = ownFetch.ok && generated.isValid() && generated.secsTo(now) < kCatalogAlive;
+	const QJsonObject map = ownFetch.ok ? ownFetch.data.value(QStringLiteral("modules")).toObject()
+					    : sources.bundled;
+	QJsonObject state;
+	state.insert(QStringLiteral("live"), live);
+	state.insert(QStringLiteral("forced"), settings.forceDirect);
+	state.insert(QStringLiteral("generated"),
+		     (ownFetch.ok ? generated : sources.bundledGenerated).toString(Qt::ISODate));
+	state.insert(QStringLiteral("retire"), ownFetch.data.value(QStringLiteral("retire")));
+	if (!settings.forceDirect && !ownFetch.ok)
+		state.insert(QStringLiteral("error"), ownFetch.error);
+	out.catalogState = state;
+
+	// Con el catálogo vivo, StreamUP solo hace falta para lo que el catálogo no conoce
+	bool needStreamUp = !live;
+	for (const CheckItem &item : items)
+		needStreamUp = needStreamUp ||
+			       (!map.contains(item.module.toLower()) && githubRepo(item.repository).isEmpty() &&
+				sources.byModule.value(item.module).isEmpty());
+	Fetch catalog;
+	if (needStreamUp)
+		catalog = fetcher.get(kCatalogUrl, kTtlSeconds, false, parseCatalog);
 	const QJsonObject catalogModules = catalog.data.value(QStringLiteral("modules")).toObject();
 
-	// Lo recién actualizado en el foro sale de una sola página; esos plugins no necesitan abrir la suya
-	const Fetch latest = fetcher.get(kForumLatest, kLatestTtlSeconds, false, parseForumLatest);
+	// Lo recién actualizado en el foro sale de una sola página; esos plugins no necesitan abrir la suya. Con el
+	// catálogo vivo no hace falta: él ya lee la lista entera cada 6 h
+	Fetch latest;
+	if (!live)
+		latest = fetcher.get(kForumLatest, kLatestTtlSeconds, false, parseForumLatest);
 	const QJsonObject forumLatest = latest.data.value(QStringLiteral("resources")).toObject();
 
 	const int total = int(items.size());
@@ -577,18 +634,20 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		res.channel = settings.channel.value(item.module, installed.isPrerelease() ? QStringLiteral("beta")
 											   : QStringLiteral("stable"));
 
-		// Fuentes: manifest -> sources.json -> catálogo (SPEC.md, sección 7)
+		// Fuentes: manifest -> sources.json del usuario -> catálogo propio -> StreamUP (SPEC.md, sección 7)
 		const QJsonObject cat = catalogModules.value(item.module.toLower()).toObject();
 		const QString assigned = sources.byModule.value(item.module);
-		const QJsonObject own = sources.bundled.value(item.module.toLower());
+		const QJsonObject own = map.value(item.module.toLower()).toObject();
 		QString repo = githubRepo(item.repository);
 		bool explicitRepo = !repo.isEmpty();
 		if (repo.isEmpty() && !githubRepo(assigned).isEmpty()) {
 			repo = githubRepo(assigned);
 			explicitRepo = true;
 		}
+		const QString ownRepo = githubRepo(own.value(QStringLiteral("repo")).toString());
+		const bool repoFromCatalog = repo.isEmpty() && !ownRepo.isEmpty();
 		if (repo.isEmpty())
-			repo = githubRepo(own.value(QStringLiteral("repo")).toString());
+			repo = ownRepo;
 		if (repo.isEmpty()) {
 			for (const QString &key : {QStringLiteral("windows"), QStringLiteral("url")}) {
 				const QString r = githubRepo(cat.value(key).toString());
@@ -599,6 +658,8 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 			}
 		}
 		QString forum = forumResource(assigned);
+		const bool forumFromCatalog = forum.isEmpty() &&
+					      !own.value(QStringLiteral("forum")).toString().isEmpty();
 		if (forum.isEmpty())
 			forum = forumResource(own.value(QStringLiteral("forum")).toString());
 		if (forum.isEmpty())
@@ -606,10 +667,60 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		res.repo = repo;
 		res.forumUrl = forum;
 		res.catalogVersion = cat.value(QStringLiteral("version")).toString();
-		res.catalogName = cat.value(QStringLiteral("name")).toString();
+		res.catalogName = own.value(QStringLiteral("name")).toString();
 		if (res.catalogName.isEmpty())
-			res.catalogName = own.value(QStringLiteral("name")).toString();
+			res.catalogName = cat.value(QStringLiteral("name")).toString();
 		const Version catalogVersion = Version::parse(res.catalogVersion);
+
+		// La fuente que vino del catálogo de la red contra la de la copia incluida: si cambió, se instala solo
+		// con confirmación (un token robado o una edición de la rama data no manda a nadie a otro binario)
+		if (ownFetch.ok) {
+			const QJsonObject before = sources.bundled.value(item.module.toLower()).toObject();
+			const QString beforeRepo = githubRepo(before.value(QStringLiteral("repo")).toString());
+			const QString beforeForum =
+				forumId(forumResource(before.value(QStringLiteral("forum")).toString()));
+			const bool repoChanged = repoFromCatalog && !beforeRepo.isEmpty() &&
+						 beforeRepo.compare(repo, Qt::CaseInsensitive) != 0;
+			const bool forumChanged = forumFromCatalog && !beforeForum.isEmpty() &&
+						  beforeForum != forumId(forum);
+			if (repoChanged || forumChanged) {
+				QStringList was;
+				if (!beforeRepo.isEmpty())
+					was << QStringLiteral("https://github.com/") + beforeRepo;
+				if (!before.value(QStringLiteral("forum")).toString().isEmpty())
+					was << before.value(QStringLiteral("forum")).toString();
+				res.sourceBefore = was.join(QLatin1Char('\n'));
+			}
+		}
+
+		// Catálogo vivo con este módulo: la versión sale de ahí, sin pedir nada más. Ya la confirmó la Action en
+		// GitHub o el foro ("from"), así que cuenta como esa fuente para la regla de segunda fuente. Se revisa
+		// directo si el usuario o el manifest dan otro repo, o si lo último pide un OBS más nuevo (hay que buscar
+		// en GitHub el release que sí sirve aquí)
+		const QString channelKey = res.channel == QStringLiteral("beta") && own.contains(QStringLiteral("beta"))
+						   ? QStringLiteral("beta")
+						   : QStringLiteral("stable");
+		const QJsonObject fromCatalog = own.value(channelKey).toObject();
+		const Version ownVersion = Version::parse(fromCatalog.value(QStringLiteral("version")).toString());
+		const bool sameRepo = !explicitRepo || ownRepo.compare(repo, Qt::CaseInsensitive) == 0;
+		if (live && ownVersion.valid() && sameRepo && own.value(QStringLiteral("minObs")).toInt() <= obsNow) {
+			const bool github =
+				fromCatalog.value(QStringLiteral("from")).toArray().contains(QStringLiteral("github"));
+			static const QRegularExpression vPrefix(QStringLiteral("^[vV](?=\\d)"));
+			res.latest = fromCatalog.value(QStringLiteral("version")).toString().remove(vPrefix);
+			res.source = github ? LatestSource::GitHub : LatestSource::Forum;
+			res.latestUrl = github && !repo.isEmpty() ? QStringLiteral("https://github.com/") + repo +
+									    QStringLiteral("/releases")
+								  : forum;
+			if (!installed.valid())
+				res.status = UpdateStatus::UnknownInstalled;
+			else if (compare(installed, ownVersion) < 0)
+				res.status = UpdateStatus::UpdateAvailable;
+			else
+				res.status = UpdateStatus::UpToDate;
+			out.results.insert(item.module, res);
+			continue;
+		}
 
 		QVector<Candidate> found;
 		found.reserve(8); // best y newer apuntan adentro: que agregar el del catálogo no lo mueva
@@ -680,7 +791,6 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 
 		// La más alta de las fuentes confirmadas (GitHub, foro) que sirve en este OBS. Una más alta que pide un
 		// OBS más nuevo se anota aparte: se muestra, no se instala (SPEC.md, sección 9c)
-		const int obsNow = currentObsMajor();
 		const Candidate *best = nullptr;
 		const Candidate *newer = nullptr;
 		for (const Candidate &c : found) {
@@ -806,6 +916,7 @@ CheckService::CheckService()
 		discovered_.append(NewPlugin::fromJson(v.toObject()));
 	lastCheck_ = cache.lastCheck;
 	githubRemaining_ = cache.githubRemainingNow();
+	catalogState_ = cache.catalogState;
 }
 
 CheckService::~CheckService()
@@ -871,14 +982,22 @@ bool CheckService::start(const QVector<CheckItem> &items, bool force)
 					out.cache.discovered = found;
 					lastCheck_ = out.cache.lastCheck;
 					githubRemaining_ = out.githubRemaining;
+					catalogState_ = out.catalogState;
+					out.cache.catalogState = out.catalogState;
 					QJsonObject saved;
 					for (auto it = results_.constBegin(); it != results_.constEnd(); ++it)
 						saved.insert(it.key(), it->toJson());
 					out.cache.results = saved;
 					out.cache.save();
 					obs_log(LOG_INFO,
-						"check finished: %d plugins, %d updates, GitHub requests left %d (-1: unknown, nothing asked)",
-						int(results_.size()), updateCount(), githubRemaining_);
+						"check finished: %d plugins, %d updates, GitHub requests left %d (-1: unknown, nothing asked), catalog %s (%s)",
+						int(results_.size()), updateCount(), githubRemaining_,
+						catalogState_.value(QStringLiteral("live")).toBool() ? "live"
+												     : "direct mode",
+						catalogState_.value(QStringLiteral("generated"))
+							.toString()
+							.toUtf8()
+							.constData());
 				}
 				emit finished();
 			},

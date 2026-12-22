@@ -23,6 +23,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "updater.hpp"
 
 #include <obs-module.h>
+#include <plugin-support.h>
 
 #include <algorithm>
 
@@ -486,6 +487,21 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	bannerLayout->addWidget(bannerClose);
 	banner_->hide();
 
+	catalogBanner_ = new QFrame(this);
+	catalogBanner_->setObjectName(QStringLiteral("catalogBanner"));
+	catalogBanner_->setStyleSheet(
+		QStringLiteral("QFrame#catalogBanner { background-color: rgba(60, 130, 220, 40);"
+			       " border: 1px solid rgba(60, 130, 220, 140); border-radius: 6px; }"));
+	auto *catalogLayout = new QHBoxLayout(catalogBanner_);
+	catalogLayout->setContentsMargins(10, 6, 6, 6);
+	catalogText_ = new QLabel(catalogBanner_);
+	catalogText_->setWordWrap(true);
+	catalogLayout->addWidget(catalogText_, 1);
+	catalogUpdate_ = new QPushButton(catalogBanner_);
+	connect(catalogUpdate_, &QPushButton::clicked, this, [this] { startUpdate(QString::fromUtf8(PLUGIN_NAME)); });
+	catalogLayout->addWidget(catalogUpdate_);
+	catalogBanner_->hide();
+
 	plugins_ = makeTable(
 		{QString(), T("Col.Plugin"), T("Col.Installed"), T("Col.Latest"), T("Col.Update"), QString()}, this);
 	plugins_->horizontalHeader()->setStretchLastSection(false);
@@ -624,6 +640,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(summary_);
+	layout->addWidget(catalogBanner_);
 	layout->addWidget(banner_);
 	layout->addWidget(tabs_, 1);
 	layout->addLayout(filters);
@@ -758,6 +775,24 @@ void ManagerDialog::startUpdate(const QString &module)
 		QMessageBox::information(this, T("Update.Confirm.Title"), why);
 		return;
 	}
+	// El catálogo de la red da otra fuente que la copia incluida en el plugin: se muestra antes y después
+	const CheckResult r = CheckService::instance()->results().value(module);
+	if (!r.sourceBefore.isEmpty()) {
+		QStringList now;
+		if (!req.repo.isEmpty())
+			now << QStringLiteral("https://github.com/") + req.repo;
+		if (!req.forumUrl.isEmpty())
+			now << req.forumUrl;
+		QMessageBox box(
+			QMessageBox::Warning, T("SourceChanged.Title"),
+			T("SourceChanged.Text").arg(nameOf(module), r.sourceBefore, now.join(QLatin1Char('\n'))),
+			QMessageBox::Cancel, this);
+		auto *go = box.addButton(T("SourceChanged.Continue"), QMessageBox::AcceptRole);
+		box.setDefaultButton(QMessageBox::Cancel);
+		box.exec();
+		if (box.clickedButton() != go)
+			return;
+	}
 	if (!UpdateService::instance()->resolve(req)) {
 		QMessageBox::information(this, T("Update.Confirm.Title"), T("Update.Busy"));
 		return;
@@ -775,8 +810,9 @@ QStringList ManagerDialog::updatable() const
 	const auto &results = CheckService::instance()->results();
 	for (const Plugin &p : inventory_.plugins) {
 		const auto it = results.constFind(p.module);
+		// Con la fuente cambiada no va en lote: se confirma de a uno
 		if (it == results.constEnd() || it->status != UpdateStatus::UpdateAvailable ||
-		    pending.contains(p.module))
+		    pending.contains(p.module) || !it->sourceBefore.isEmpty())
 			continue;
 		UpdateRequest req;
 		if (requestOf(p.module, &req) && UpdateService::cannotUpdate(req).isEmpty())
@@ -1574,6 +1610,8 @@ void ManagerDialog::fillResults()
 		if (!r.newerVersion.isEmpty())
 			tip += QLatin1Char('\n') +
 			       T("Tip.NewerObs").arg(r.newerVersion).arg(r.newerObs).arg(int(obs_get_version() >> 24));
+		if (!r.sourceBefore.isEmpty())
+			tip += QLatin1Char('\n') + T("Tip.SourceChanged").arg(r.sourceBefore);
 		if (!r.note.isEmpty())
 			tip += QLatin1Char('\n') + r.note;
 
@@ -1668,7 +1706,46 @@ void ManagerDialog::updateStatus(int done, int total)
 		text += QStringLiteral(" · ") + T("Status.NeedsNewerObs").arg(needsObs);
 	if (service->githubRemaining() >= 0)
 		text += QStringLiteral(" · ") + T("Status.GitHub").arg(service->githubRemaining());
+	// De dónde salieron las versiones: catálogo propio (con su edad) o modo directo
+	const QJsonObject catalog = service->catalogState();
+	if (!catalog.isEmpty()) {
+		const QDateTime generated =
+			QDateTime::fromString(catalog.value(QStringLiteral("generated")).toString(), Qt::ISODate);
+		const qint64 hours = generated.isValid() ? generated.secsTo(QDateTime::currentDateTimeUtc()) / 3600
+							 : -1;
+		QString part = catalog.value(QStringLiteral("live")).toBool()
+				       ? T("Status.Catalog").arg(hours)
+				       : (catalog.value(QStringLiteral("forced")).toBool() ? T("Status.DirectForced")
+											   : T("Status.Direct"));
+		status_->setToolTip(catalog.value(QStringLiteral("error")).toString());
+		text += QStringLiteral(" · ") + part;
+	}
 	status_->setText(text);
+	updateCatalogBanner();
+}
+
+// Fijo arriba: el administrador con versión nueva, o el catálogo que avisa que se retira (SPEC del catálogo, 9.6)
+void ManagerDialog::updateCatalogBanner()
+{
+	auto *service = CheckService::instance();
+	const QString self = QString::fromUtf8(PLUGIN_NAME);
+	const CheckResult r = service->results().value(self);
+	const bool selfUpdate = r.status == UpdateStatus::UpdateAvailable &&
+				!UpdateService::instance()->pendingModules().contains(self);
+	const QString retire = service->catalogState().value(QStringLiteral("retire")).toString();
+	QStringList parts;
+	if (selfUpdate)
+		parts << T("Catalog.SelfUpdate").arg(r.latest);
+	if (!retire.isEmpty())
+		parts << T("Catalog.Retire")
+				 .arg(QLocale().toString(QDateTime::fromString(retire, Qt::ISODate).toLocalTime().date(),
+							 QLocale::ShortFormat));
+	catalogBanner_->setVisible(!parts.isEmpty());
+	catalogText_->setText(parts.join(QStringLiteral("\n")));
+	catalogUpdate_->setVisible(selfUpdate);
+	catalogUpdate_->setText(T("Update.Button").arg(r.latest));
+	catalogUpdate_->setEnabled(!UpdateService::instance()->busy() && !bulkRunning_);
+	roomyButton(catalogUpdate_);
 }
 
 void ManagerDialog::applyFilter()
@@ -1948,6 +2025,10 @@ void ManagerDialog::openSettings()
 	token->setPlaceholderText(T("Settings.TokenPlaceholder"));
 	auto *tokenNote = new QLabel(T("Settings.TokenNote"), &dlg);
 	tokenNote->setWordWrap(true);
+	auto *direct = new QCheckBox(T("Settings.ForceDirect"), &dlg);
+	direct->setChecked(settings.forceDirect);
+	auto *directNote = new QLabel(T("Settings.ForceDirectNote"), &dlg);
+	directNote->setWordWrap(true);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
 	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -1958,6 +2039,8 @@ void ManagerDialog::openSettings()
 	form->addRow(daily);
 	form->addRow(T("Settings.Token"), token);
 	form->addRow(tokenNote);
+	form->addRow(direct);
+	form->addRow(directNote);
 	auto *layout = new QVBoxLayout(&dlg);
 	layout->addLayout(form);
 	layout->addWidget(buttons);
@@ -1967,5 +2050,9 @@ void ManagerDialog::openSettings()
 		return;
 	settings.dailyCheck = daily->isChecked();
 	settings.githubToken = token->text().trimmed();
+	const bool directChanged = settings.forceDirect != direct->isChecked();
+	settings.forceDirect = direct->isChecked();
 	settings.save();
+	if (directChanged)
+		refresh(true); // revisar ya con el modo nuevo
 }

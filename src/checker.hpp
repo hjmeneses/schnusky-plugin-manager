@@ -63,6 +63,10 @@ struct CheckResult {
 	// Una versión más nueva que latest que pide un OBS más nuevo (SPEC.md, sección 9c); vacío si no hay
 	QString newerVersion;
 	int newerObs = 0;
+	// La fuente (repo o página del foro) que da el catálogo de la red no es la de la copia incluida en el
+	// plugin: aquí va la de la copia, y antes de instalar se pide confirmación mostrando las dos (SPEC del
+	// catálogo, sección 9.8). Vacío si no cambió
+	QString sourceBefore;
 
 	QJsonObject toJson() const;
 	static CheckResult fromJson(const QJsonObject &obj);
@@ -101,6 +105,7 @@ struct CheckOutput {
 	QHash<QString, CheckResult> results;
 	Cache cache;
 	int githubRemaining = -1;
+	QJsonObject catalogState; // ver Cache::catalogState
 };
 
 // Corre en un hilo propio; avisa en el hilo de la UI (SPEC.md, sección 7)
@@ -122,6 +127,8 @@ public:
 	const QVector<NewPlugin> &discovered() const { return discovered_; }
 	QDateTime lastCheck() const { return lastCheck_; }
 	int githubRemaining() const { return githubRemaining_; }
+	// Catálogo propio en la última revisión: {live, generated, retire, error, forced}
+	const QJsonObject &catalogState() const { return catalogState_; }
 	int updateCount() const;
 
 signals:
@@ -139,6 +146,7 @@ private:
 	QVector<NewPlugin> discovered_;
 	QDateTime lastCheck_;
 	int githubRemaining_ = -1;
+	QJsonObject catalogState_;
 };
 
 // Una revisión completa, sin tocar Qt fuera de tipos de datos; se prueba sola
