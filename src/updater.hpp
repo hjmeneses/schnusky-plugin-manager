@@ -84,6 +84,9 @@ struct UpdateRequest {
 	// Instalación nueva desde la pestaña de nuevos: module es una clave provisional ("forum-<id>") y el nombre
 	// real sale de la DLL que exporta obs_module_load (SPEC.md, sección 9c)
 	bool detectModule = false;
+	// La versión salió del foro: se baja de ahí aunque haya repo (el release de GitHub puede no existir o venir
+	// sin archivos, como exeldro/obs-gradient-source 0.3.3). repo se sigue usando para elegir el archivo del zip
+	bool viaForum = false;
 };
 
 struct Backup {

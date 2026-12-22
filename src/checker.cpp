@@ -199,7 +199,9 @@ bool parseReleases(const QByteArray &body, QJsonObject &out)
 	QJsonObject compatStableRel, compatAnyRel;
 	for (const QJsonValue v : doc.array()) {
 		const QJsonObject r = v.toObject();
-		if (r.value(QStringLiteral("draft")).toBool())
+		// Sin archivos no es una versión publicada, solo una etiqueta con notas (exeldro publica los binarios
+		// en el foro): no cuenta, y la versión sale del foro
+		if (r.value(QStringLiteral("draft")).toBool() || r.value(QStringLiteral("assets")).toArray().isEmpty())
 			continue;
 		QString text = r.value(QStringLiteral("tag_name")).toString();
 		Version ver = Version::parse(text);

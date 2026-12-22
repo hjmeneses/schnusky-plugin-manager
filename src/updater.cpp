@@ -716,8 +716,9 @@ bool UpdateService::resolve(const UpdateRequest &req)
 	for (const InstallerRecord &rec : installerRecords(req))
 		preferMsi = preferMsi || rec.kind == QStringLiteral("msi");
 
-	// Sin repo de GitHub: el foro. Qué archivo es se sabe al descargarlo (sección 7.4)
-	if (req.repo.isEmpty()) {
+	// Sin repo de GitHub, o con la versión sacada del foro: el foro. Qué archivo es se sabe al descargarlo
+	// (sección 7.4)
+	if (req.repo.isEmpty() || (req.viaForum && !req.forumUrl.isEmpty())) {
 		Asset forum;
 		forum.forum = true;
 		forum.version = req.version;

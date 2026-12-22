@@ -432,6 +432,7 @@ bool requestFor(const Inventory &inv, const QString &module, UpdateRequest *req)
 		const CheckResult r = CheckService::instance()->results().value(module);
 		*req = {p.module,     p.displayName, r.repo,   r.latest,  p.version,
 			p.binaryPath, p.dataPath,    p.origin, r.forumUrl};
+		req->viaForum = r.source == LatestSource::Forum;
 		return true;
 	}
 	return false;
