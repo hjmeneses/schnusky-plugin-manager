@@ -606,9 +606,11 @@ int runPending(const fs::path &staging, const fs::path &backups, const fs::path 
 	for (const Job &job : jobs) {
 		const Outcome o = runJob(job, backups);
 		appendResult(result, job, o);
-		if (o.ok)
+		// Un instalador se abre una sola vez: si se canceló o falló, dejarlo pendiente lo volvería a abrir en
+		// cada cierre de OBS. El plugin sigue en "Nuevos" para intentarlo otra vez
+		if (o.ok || job.get("type") == "installer")
 			fs::remove_all(job.dir, ec);
-		else
+		if (!o.ok)
 			++failures;
 	}
 	return failures ? 1 : 0;
