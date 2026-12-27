@@ -976,6 +976,13 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			}
 		}
 
+		// Windows enseña el nombre del archivo al pedir permiso: que diga de qué plugin es, no forum-1234.exe
+		if (error.isEmpty() && exe) {
+			const QString named = QDir(downloads).filePath(module + QStringLiteral("-installer.exe"));
+			if (QFile::rename(archive, named))
+				archive = named;
+		}
+
 		if (error.isEmpty()) {
 			const QString version = !discoveredVersion.isEmpty() ? discoveredVersion
 						: !req.version.isEmpty()     ? req.version

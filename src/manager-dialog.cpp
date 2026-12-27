@@ -78,6 +78,22 @@ QString T(const char *key)
 	return QString::fromUtf8(obs_module_text(key));
 }
 
+// Qt no trae traducido su botón Yes dentro de OBS (Cancel sí, lo traduce OBS): se le pone el texto aquí
+void translateYes(QMessageBox &box)
+{
+	if (QAbstractButton *yes = box.button(QMessageBox::Yes))
+		yes->setText(T("Button.Yes"));
+}
+
+bool confirm(QWidget *parent, const QString &title, const QString &text,
+	     QMessageBox::StandardButton preferred = QMessageBox::Yes)
+{
+	QMessageBox box(QMessageBox::Question, title, text, QMessageBox::Yes | QMessageBox::Cancel, parent);
+	box.setDefaultButton(preferred);
+	translateYes(box);
+	return box.exec() == QMessageBox::Yes;
+}
+
 QString originText(Origin o)
 {
 	switch (o) {
@@ -707,10 +723,7 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 				T("Update.Confirm.Installers").arg(old.join(QStringLiteral(", ")));
 		if (req.detectModule && !req.forumUrl.isEmpty())
 			info += QStringLiteral("\n\n") + T("New.Confirm.Forum").arg(req.forumUrl);
-		const auto answer =
-			QMessageBox::question(this, T(req.detectModule ? "New.Confirm.Title" : "Update.Confirm.Title"),
-					      info, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
-		if (answer != QMessageBox::Yes) {
+		if (!confirm(this, T(req.detectModule ? "New.Confirm.Title" : "Update.Confirm.Title"), info)) {
 			updateStatus();
 			return;
 		}
@@ -722,13 +735,13 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		status_->setText(T("Update.Downloading").arg(nameOf(module)).arg(pct));
 	});
 	connect(updates, &UpdateService::prepared, this, [this](const QString &module) {
-		// Un plugin nuevo que resultó ser un instalador .exe: se pregunta otra vez, ya sabiendo qué es
+		// Un plugin nuevo que resultó ser un instalador .exe: se pregunta otra vez, ya sabiendo qué es, y
+		// con Enter se cancela
 		auto *service = UpdateService::instance();
 		const QString real = service->preparedModule(module);
 		if (service->pendingType(real) == QStringLiteral("installer") &&
-		    QMessageBox::question(this, T("New.Confirm.Title"), T("New.Confirm.Installer").arg(nameOf(module)),
-					  QMessageBox::Yes | QMessageBox::Cancel,
-					  QMessageBox::Yes) != QMessageBox::Yes) {
+		    !confirm(this, T("New.Confirm.Title"), T("New.Confirm.Installer").arg(nameOf(module)),
+			     QMessageBox::Cancel)) {
 			service->cancelPending(real);
 			fillNew();
 			updateStatus();
@@ -834,8 +847,7 @@ void ManagerDialog::startUpdateAll()
 		requestOf(m, &req);
 		lines << T("UpdateAll.Line").arg(nameOf(m), req.installedVersion, results.value(m).latest);
 	}
-	if (QMessageBox::question(this, T("UpdateAll.Title"), T("UpdateAll.Text").arg(lines.join(QLatin1Char('\n'))),
-				  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+	if (!confirm(this, T("UpdateAll.Title"), T("UpdateAll.Text").arg(lines.join(QLatin1Char('\n')))))
 		return;
 	bulk_ = list;
 	bulkErrors_.clear();
@@ -1032,10 +1044,9 @@ void ManagerDialog::startRollback(const QString &module)
 			continue;
 		const Backup &b = list.first();
 		const bool clean = UpdateService::backupFix(b) == QStringLiteral("clean");
-		if (QMessageBox::question(this, T("Rollback.Title"),
-					  clean ? T("Rollback.TextClean").arg(nameOf(module))
-						: T("Rollback.Text").arg(nameOf(module), p.version, backupLabel(b)),
-					  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes)
+		if (!confirm(this, T("Rollback.Title"),
+			     clean ? T("Rollback.TextClean").arg(nameOf(module))
+				   : T("Rollback.Text").arg(nameOf(module), p.version, backupLabel(b))))
 			return;
 		const UpdateRequest req{p.module,  p.displayName, QString(),  b.version,
 					p.version, p.binaryPath,  p.dataPath, p.origin};
@@ -1531,6 +1542,7 @@ void ManagerDialog::confirmFix(const QVector<FixPlan> &plans)
 
 	QMessageBox box(QMessageBox::Question, T("Fix.Title"), QString(), QMessageBox::Yes | QMessageBox::Cancel, this);
 	box.setDefaultButton(QMessageBox::Yes);
+	translateYes(box);
 	if (ready.size() == 1) {
 		QString text = planText(ready.first());
 		if (!skipped.isEmpty())
