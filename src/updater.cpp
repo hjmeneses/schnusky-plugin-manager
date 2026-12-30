@@ -29,6 +29,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -231,13 +232,20 @@ QString tarExe()
 #endif
 }
 
-bool runTar(const QStringList &args, QByteArray *out, QString *error)
+// Se puede cancelar a medias: abrir un zip de 500 MB tarda más de un minuto, y OBS espera para cerrar
+bool runTar(const QStringList &args, const std::atomic_bool &cancel, QByteArray *out, QString *error)
 {
 	QProcess p;
+	QElapsedTimer elapsed;
+	elapsed.start();
 	p.start(tarExe(), args);
-	if (!p.waitForStarted(10000) || !p.waitForFinished(10 * 60 * 1000)) {
-		*error = QStringLiteral("tar: ") + p.errorString();
+	bool ok = p.waitForStarted(10000);
+	while (ok && !p.waitForFinished(200) && p.state() != QProcess::NotRunning)
+		ok = !cancel && elapsed.elapsed() < 10 * 60 * 1000;
+	if (!ok) {
+		*error = cancel ? QStringLiteral("cancelled") : QStringLiteral("tar: ") + p.errorString();
 		p.kill();
+		p.waitForFinished(5000); // que suelte los archivos antes de borrarlos
 		return false;
 	}
 	if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
@@ -362,7 +370,11 @@ bool normalize(const QString &extracted, const QString &module, const QString &r
 			return false;
 		return !QFileInfo(data).isDir() || copyTree(data, QDir(ready).filePath(QStringLiteral("data")), error);
 	}
-	// Formato nuevo: la carpeta de la DLL ya es el plugin
+	// Formato nuevo: la carpeta de la DLL ya es el plugin. Moverla es inmediato; si algo la tiene abierta (un
+	// antivirus), se copia
+	QDir().rmdir(ready);
+	if (QDir().rename(dllDir, ready))
+		return true;
 	return copyTree(dllDir, ready, error);
 }
 
@@ -471,6 +483,11 @@ int scoreAsset(const QString &name, int major, const QString &module, const QStr
 		score -= 150;
 	if (n.contains(QStringLiteral("portable")))
 		score -= 50;
+	// Compilado para una marca de tarjeta gráfica (LocalVocal, CleanStream: "-amd", "-nvidia", "-generic"): el
+	// genérico corre en cualquier equipo, así que estos solo si no hay otro
+	static const QRegularExpression gpu(QStringLiteral("(?:^|[^a-z0-9])(?:amd|nvidia|cuda|rocm)(?:[^a-z0-9]|$)"));
+	if (n.contains(gpu))
+		score -= 60;
 	// Instalado con MSI: se actualiza con su MSI para que Windows quede al día
 	if (isMsi)
 		score += 1000;
@@ -955,7 +972,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 				error = text("Update.Error.ForumNoFile");
 			} else if (kind != QStringLiteral("msi") && kind != QStringLiteral("exe")) {
 				QByteArray listing;
-				if (runTar({QStringLiteral("-tf"), archive}, &listing, &error)) {
+				if (runTar({QStringLiteral("-tf"), archive}, cancel_, &listing, &error)) {
 					for (const QByteArray &line : listing.split('\n')) {
 						const QString entry = QString::fromUtf8(line).trimmed();
 						if (!entry.isEmpty() && !safeEntry(entry)) {
@@ -966,7 +983,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 					if (error.isEmpty())
 						runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"),
 							extracted},
-						       nullptr, &error);
+						       cancel_, nullptr, &error);
 					if (error.isEmpty() && req.detectModule)
 						module = detectPluginModule(extracted, req.displayName, &error);
 					else if (error.isEmpty() && findModuleDll(extracted, module).isEmpty())

@@ -465,7 +465,7 @@ enum PluginColumn { ColEye, ColName, ColVersion, ColLatest, ColUpdate, ColMore }
 // Columnas del árbol de salud: grupo por tipo de problema, un hijo por plugin
 enum ProblemColumn { PColProblem, PColDetail, PColFix, PColAction };
 // Columnas de la pestaña de nuevos
-enum NewColumn { NColPlugin, NColAuthor, NColPublished, NColDownloads, NColNotes, NColAction, NColCount };
+enum NewColumn { NColPlugin, NColAuthor, NColPublished, NColUpdated, NColDownloads, NColNotes, NColAction, NColCount };
 
 constexpr int RoleBinary = Qt::UserRole;
 constexpr int RoleCore = Qt::UserRole + 1;
@@ -576,12 +576,15 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	auto *newGrid = new QGridLayout;
 	newPlugins_ = new QTableWidget(0, NColCount, newPage_);
 	newPlugins_->setHorizontalHeaderLabels({T("New.Col.Plugin"), T("New.Col.Author"), T("New.Col.Published"),
-						T("New.Col.Downloads"), T("New.Col.Notes"), QString()});
+						T("New.Col.Updated"), T("New.Col.Downloads"), T("New.Col.Notes"),
+						QString()});
 	newPlugins_->verticalHeader()->hide();
 	newPlugins_->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	newPlugins_->setSelectionBehavior(QAbstractItemView::SelectRows);
 	newPlugins_->setSelectionMode(QAbstractItemView::SingleSelection);
 	newPlugins_->setAlternatingRowColors(true);
+	newPlugins_->setWordWrap(false);
+	newPlugins_->setTextElideMode(Qt::ElideMiddle); // que no se pierda la versión, al final del nombre
 	newPlugins_->horizontalHeader()->setSectionResizeMode(NColNotes, QHeaderView::Stretch);
 	newPlugins_->horizontalHeader()->setSectionResizeMode(NColAction, QHeaderView::ResizeToContents);
 	newGrid->addWidget(newPlugins_, 0, 0);
@@ -592,6 +595,12 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	newGrid->addWidget(newEmpty_, 0, 0, Qt::AlignCenter);
 	newLayout->addLayout(newGrid, 1);
 	tabs_->addTab(newPage_, T("Tab.New"));
+
+	// Vale para las tres pestañas y no le quita alto a la tabla
+	listDate_ = new QLabel(this);
+	listDate_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	listDate_->setContentsMargins(12, 0, 6, 0);
+	tabs_->setCornerWidget(listDate_, Qt::TopRightCorner);
 	connect(tabs_, &QTabWidget::currentChanged, this, [this] { updateTabControls(); });
 
 	status_ = new QLabel(this);
@@ -1097,7 +1106,8 @@ QString forumIdOf(const QString &url)
 }
 } // namespace
 
-// Pestaña de nuevos: lo publicado en el foro el último mes que sirve aquí y no está instalado (SPEC.md, 9c)
+// Pestaña de nuevos: lo publicado o actualizado en el foro el último mes que sirve aquí y no está instalado
+// (SPEC.md, 9c)
 void ManagerDialog::fillNew()
 {
 	auto *service = CheckService::instance();
@@ -1107,9 +1117,10 @@ void ManagerDialog::fillNew()
 	const QStringList pending = updates->pendingModules();
 	const int obsMajorNow = int(obs_get_version() >> 24);
 
-	// Lo que ya se tiene: por página del foro y por nombre
-	QSet<QString> haveIds, haveNames;
+	// Lo que ya se tiene: por página del foro, por módulo y por nombre
+	QSet<QString> haveIds, haveNames, haveModules;
 	for (const Plugin &p : inventory_.plugins) {
+		haveModules.insert(p.module.toLower());
 		const CheckResult r = service->results().value(p.module);
 		for (const QString &n : {p.module, p.displayName, r.catalogName}) {
 			if (!n.isEmpty())
@@ -1131,7 +1142,9 @@ void ManagerDialog::fillNew()
 	int shown = 0;
 	for (const NewPlugin &n : service->discovered()) {
 		if (settings.dismissedNew.contains(n.id) || haveIds.contains(n.id) ||
-		    haveNames.contains(plainKey(n.title)))
+		    haveNames.contains(plainKey(n.title)) ||
+		    std::any_of(n.modules.begin(), n.modules.end(),
+				[&](const QString &m) { return haveModules.contains(m.toLower()); }))
 			continue;
 		// Para este equipo: Windows y 64 bits, si la página lo dice
 		if (!n.platforms.isEmpty() && !n.platforms.contains(QStringLiteral("Windows"), Qt::CaseInsensitive))
@@ -1143,7 +1156,7 @@ void ManagerDialog::fillNew()
 		newPlugins_->insertRow(row);
 		auto *name =
 			new QTableWidgetItem(n.version.isEmpty() ? n.title : n.title + QLatin1Char(' ') + n.version);
-		QStringList tip{n.tagline, n.url};
+		QStringList tip{name->text(), n.tagline, n.url};
 		if (!n.source.isEmpty())
 			tip << T("Tip.Repository").arg(n.source);
 		if (!n.minObs.isEmpty())
@@ -1152,10 +1165,13 @@ void ManagerDialog::fillNew()
 		name->setToolTip(tip.join(QLatin1Char('\n')));
 		newPlugins_->setItem(row, NColPlugin, name);
 		newPlugins_->setItem(row, NColAuthor, new QTableWidgetItem(n.author));
-		newPlugins_->setItem(row, NColPublished,
-				     new QTableWidgetItem(QLocale().toString(n.published.toLocalTime().date(),
-									     QLocale::ShortFormat)));
-		auto *dl = new QTableWidgetItem(QLocale().toString(n.downloads));
+		auto dateItem = [](const QDateTime &d) {
+			return new QTableWidgetItem(QLocale().toString(d.toLocalTime().date(), QLocale::ShortFormat));
+		};
+		newPlugins_->setItem(row, NColPublished, dateItem(n.published));
+		newPlugins_->setItem(row, NColUpdated, dateItem(n.updated));
+		auto *dl =
+			new QTableWidgetItem(n.downloads < 0 ? QStringLiteral("—") : QLocale().toString(n.downloads));
 		dl->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 		newPlugins_->setItem(row, NColDownloads, dl);
 
@@ -1171,14 +1187,18 @@ void ManagerDialog::fillNew()
 			notes << T("New.StoreOnly");
 		if (n.source.isEmpty())
 			notes << T("New.NoSource");
-		if (n.downloads < 100)
+		if (n.downloads >= 0 && n.downloads < 100)
 			notes << T("New.FewDownloads");
-		const qint64 days = n.published.daysTo(QDateTime::currentDateTimeUtc());
-		if (days < 7)
-			notes << (days <= 0   ? T("New.RecentToday")
-				  : days == 1 ? T("New.RecentYesterday")
-					      : T("New.Recent").arg(days));
-		newPlugins_->setItem(row, NColNotes, new QTableWidgetItem(notes.join(QStringLiteral(" · "))));
+		// Por qué está en la lista. Con menos de una semana de publicado casi nadie lo ha probado: se dice cuánto
+		const qint64 days = n.published.toLocalTime().date().daysTo(QDate::currentDate());
+		notes.prepend(!n.fresh    ? T("New.Updated")
+			      : days >= 7 ? T("New.Fresh")
+			      : days <= 0 ? T("New.RecentToday")
+			      : days == 1 ? T("New.RecentYesterday")
+					  : T("New.Recent").arg(days));
+		auto *note = new QTableWidgetItem(notes.join(QStringLiteral(" · ")));
+		note->setToolTip(note->text());
+		newPlugins_->setItem(row, NColNotes, note);
 
 		auto *cell = new QWidget;
 		auto *lay = new QHBoxLayout(cell);
@@ -1208,6 +1228,9 @@ void ManagerDialog::fillNew()
 		++shown;
 	}
 	newPlugins_->resizeColumnsToContents();
+	// Un nombre largo no debe sacar los botones de la ventana; completo sale en la ayuda
+	newPlugins_->setColumnWidth(NColPlugin, qMin(newPlugins_->columnWidth(NColPlugin),
+						     QFontMetrics(newPlugins_->font()).averageCharWidth() * 44));
 	newPlugins_->horizontalHeader()->setSectionResizeMode(NColNotes, QHeaderView::Stretch);
 	newEmpty_->setText(service->lastCheck().isValid() ? T("New.Empty") : T("New.NotChecked"));
 	newEmpty_->setVisible(shown == 0);
@@ -1693,6 +1716,7 @@ void ManagerDialog::updateStatus(int done, int total)
 	updateAll_->setEnabled(!bulkRunning_ && !UpdateService::instance()->busy());
 	updateAll_->setText(T("UpdateAll.Button").arg(n));
 	roomyButton(updateAll_);
+	updateListDate();
 	if (service->running()) {
 		status_->setText(total > 0 ? T("Status.Checking").arg(done).arg(total) : T("Status.Starting"));
 		return;
@@ -1721,22 +1745,35 @@ void ManagerDialog::updateStatus(int done, int total)
 		text += QStringLiteral(" · ") + T("Status.NeedsNewerObs").arg(needsObs);
 	if (service->githubRemaining() >= 0)
 		text += QStringLiteral(" · ") + T("Status.GitHub").arg(service->githubRemaining());
-	// De dónde salieron las versiones: catálogo propio (con su edad) o modo directo
+	// Solo cuando las versiones no salieron del catálogo propio; su fecha va aparte (updateListDate)
 	const QJsonObject catalog = service->catalogState();
-	if (!catalog.isEmpty()) {
-		const QDateTime generated =
-			QDateTime::fromString(catalog.value(QStringLiteral("generated")).toString(), Qt::ISODate);
-		const qint64 hours = generated.isValid() ? generated.secsTo(QDateTime::currentDateTimeUtc()) / 3600
-							 : -1;
-		QString part = catalog.value(QStringLiteral("live")).toBool()
-				       ? T("Status.Catalog").arg(hours)
-				       : (catalog.value(QStringLiteral("forced")).toBool() ? T("Status.DirectForced")
-											   : T("Status.Direct"));
-		status_->setToolTip(catalog.value(QStringLiteral("error")).toString());
-		text += QStringLiteral(" · ") + part;
-	}
+	status_->setToolTip(catalog.value(QStringLiteral("error")).toString());
+	if (!catalog.isEmpty() && !catalog.value(QStringLiteral("live")).toBool())
+		text += QStringLiteral(" · ") + (catalog.value(QStringLiteral("forced")).toBool()
+							 ? T("Status.DirectForced")
+							 : T("Status.Direct"));
 	status_->setText(text);
 	updateCatalogBanner();
+}
+
+// Fecha del catálogo que se usó en la última revisión, no la del que haya ahora en la red
+void ManagerDialog::updateListDate()
+{
+	const QJsonObject catalog = CheckService::instance()->catalogState();
+	const QDateTime generated =
+		QDateTime::fromString(catalog.value(QStringLiteral("generated")).toString(), Qt::ISODate);
+	listDate_->setVisible(generated.isValid());
+	if (!generated.isValid())
+		return;
+	// Con el reloj de la PC atrasado la edad sale negativa: cuenta como recién generada
+	const qint64 hours = qMax<qint64>(0, generated.secsTo(QDateTime::currentDateTimeUtc()) / 3600);
+	const QString age = hours < 1    ? T("List.AgeNow")
+			    : hours < 48 ? T("List.AgeHours").arg(hours)
+					 : T("List.AgeDays").arg(hours / 24);
+	const bool bundled = catalog.value(QStringLiteral("bundled")).toBool();
+	listDate_->setText(T(bundled ? "List.Bundled" : "List.Generated")
+				   .arg(QLocale().toString(generated.toLocalTime(), QLocale::ShortFormat), age));
+	listDate_->setToolTip(T(bundled ? "List.BundledTip" : "List.GeneratedTip"));
 }
 
 // Fijo arriba: el administrador con versión nueva, o el catálogo que avisa que se retira (SPEC del catálogo, 9.6)

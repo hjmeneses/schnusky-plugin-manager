@@ -71,7 +71,7 @@ struct Cache {
 	};
 	QHash<QString, Entry> byUrl;
 	QJsonObject results;   // módulo -> resultado (CheckResult::toJson)
-	QJsonArray discovered; // plugins nuevos del foro (NewPlugin::toJson), para mostrarlos al abrir
+	QJsonArray discovered; // plugins nuevos o actualizados del foro (NewPlugin::toJson), para mostrarlos al abrir
 	QDateTime lastCheck;
 	// Cupo de GitHub de la última consulta real: una revisión que sale toda de la caché no lo sabe
 	int githubRemaining = -1;

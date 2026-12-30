@@ -73,6 +73,7 @@ private:
 	void openSettings();
 	void updateTabControls();
 	void updateCatalogBanner();
+	void updateListDate();
 	void updateHealthTab();
 	void fillNew();
 	void installNew(const spm::NewPlugin &plugin);
@@ -91,6 +92,7 @@ private:
 	QLabel *catalogText_ = nullptr;
 	QPushButton *catalogUpdate_ = nullptr;
 	QLabel *status_ = nullptr;
+	QLabel *listDate_ = nullptr; // cuándo se generó la lista de plugins, a la derecha de las pestañas
 	QTabWidget *tabs_ = nullptr;
 	QTableWidget *plugins_ = nullptr;
 	QTreeWidget *problems_ = nullptr;

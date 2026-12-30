@@ -41,11 +41,11 @@ const QString kOwnCatalog =
 	QStringLiteral("https://raw.githubusercontent.com/hjmeneses/schnusky-plugin-catalog/data/v1/catalog.json");
 constexpr qint64 kOwnCatalogTtl = 60 * 60;     // con ETag: casi siempre un 304
 constexpr qint64 kCatalogAlive = 48 * 60 * 60; // más viejo que esto: modo directo (SPEC del catálogo, 9.3)
-// Los 20 plugins del foro actualizados más recientemente, con su versión en el título (SPEC.md, sección 7)
+// Los plugins del foro por última actualización, 20 por página: la versión de los más recientes (SPEC.md,
+// sección 7) y la pestaña de nuevos (sección 9c), porque lo recién publicado también sale aquí
 const QString kForumLatest = QStringLiteral("https://obsproject.com/forum/plugins/?order=last_update");
-// Los 20 publicados más recientemente (~1 mes), para la pestaña de nuevos (SPEC.md, sección 9c)
-const QString kForumNew = QStringLiteral("https://obsproject.com/forum/plugins/?order=resource_date");
 constexpr qint64 kNewDays = 30;
+constexpr int kNewPages = 3; // el último mes cabe en 1 o 2
 constexpr qint64 kTtlSeconds = 24 * 60 * 60;
 constexpr qint64 kLatestTtlSeconds = 60 * 60;
 constexpr int kGithubReserve = 3; // no gastar las últimas peticiones del cupo
@@ -105,6 +105,31 @@ bool parseCatalog(const QByteArray &body, QJsonObject &out)
 	return true;
 }
 
+// Lo que la pestaña de nuevos necesita de los plugins actualizados hace poco, por id del foro: así no hay que
+// abrir la página de cada uno
+QJsonObject recentInCatalog(const QJsonObject &doc, const QDateTime &generated)
+{
+	const QString since = generated.addDays(-kNewDays - 10).date().toString(Qt::ISODate);
+	const QJsonObject plugins = doc.value(QStringLiteral("plugins")).toObject();
+	QJsonObject out;
+	for (auto it = plugins.constBegin(); it != plugins.constEnd(); ++it) {
+		const QJsonObject p = it.value().toObject();
+		if (!it.key().startsWith(QStringLiteral("forum:")) ||
+		    p.value(QStringLiteral("updated")).toString() < since)
+			continue;
+		QStringList platforms;
+		for (const QJsonValue v : p.value(QStringLiteral("platforms")).toArray())
+			platforms << v.toString();
+		QJsonObject e;
+		e.insert(QStringLiteral("platforms"), platforms.join(QStringLiteral(", ")));
+		e.insert(QStringLiteral("minObsText"), p.value(QStringLiteral("minObsText")).toString());
+		e.insert(QStringLiteral("repo"), p.value(QStringLiteral("repo")).toString());
+		e.insert(QStringLiteral("modules"), p.value(QStringLiteral("modules")).toArray());
+		out.insert(it.key().mid(6), e);
+	}
+	return out;
+}
+
 // Catálogo propio, formato 1.x (un 2.x es otro archivo, v2/: este cliente no lo entiende). Se guarda ya
 // indexado por módulo, sin los demás campos: el archivo entero pesa ~600 KB
 bool parseOwnCatalog(const QByteArray &body, QJsonObject &out)
@@ -113,9 +138,11 @@ bool parseOwnCatalog(const QByteArray &body, QJsonObject &out)
 	if (!doc.value(QStringLiteral("schema")).toString().startsWith(QStringLiteral("1.")))
 		return false;
 	const QString generated = doc.value(QStringLiteral("generated")).toString();
-	if (!QDateTime::fromString(generated, Qt::ISODate).isValid())
+	const QDateTime when = QDateTime::fromString(generated, Qt::ISODate);
+	if (!when.isValid())
 		return false;
 	out.insert(QStringLiteral("generated"), generated);
+	out.insert(QStringLiteral("recent"), recentInCatalog(doc, when));
 	out.insert(QStringLiteral("retire"), doc.value(QStringLiteral("retire")));
 	out.insert(QStringLiteral("modules"), indexCatalog(doc));
 	return true;
@@ -129,30 +156,6 @@ QString forumId(const QString &url)
 	return m.hasMatch() ? m.captured(1) : QString();
 }
 
-// Lista ordenada por última actualización: id -> versión del título
-bool parseForumLatest(const QByteArray &body, QJsonObject &out)
-{
-	static const QRegularExpression title(QStringLiteral("<div class=\"structItem-title\">(.*?)</div>"),
-					      QRegularExpression::DotMatchesEverythingOption);
-	static const QRegularExpression href(QStringLiteral("href=\"/forum/resources/[^\"/]+\\.(\\d+)/\""));
-	static const QRegularExpression muted(QStringLiteral("<span class=\"u-muted\">([^<]+)</span>"));
-	const QString html = QString::fromUtf8(body);
-	QJsonObject resources;
-	const QStringList parts = html.split(QStringLiteral("<div class=\"structItem structItem--resource"));
-	for (qsizetype i = 1; i < parts.size(); ++i) {
-		const auto t = title.match(parts[i]);
-		if (!t.hasMatch())
-			continue;
-		const auto id = href.match(t.captured(1));
-		const auto v = muted.match(t.captured(1));
-		if (id.hasMatch() && v.hasMatch())
-			resources.insert(id.captured(1), v.captured(1).trimmed());
-	}
-	if (resources.isEmpty())
-		return false;
-	out.insert(QStringLiteral("resources"), resources);
-	return true;
-}
 QJsonObject release(const QString &version, const QString &url)
 {
 	QJsonObject r;
@@ -300,8 +303,8 @@ bool parseForumPage(const QByteArray &body, QJsonObject &out)
 	return true;
 }
 
-// Lista del foro por fecha de publicación: un structItem por recurso, con autor, fecha, frase y descargas
-bool parseForumNew(const QByteArray &body, QJsonObject &out)
+// Lista del foro: un structItem por recurso, con autor, fechas, frase y descargas
+bool parseForumList(const QByteArray &body, QJsonObject &out)
 {
 	static const QRegularExpression title(
 		QStringLiteral(
@@ -313,6 +316,9 @@ bool parseForumNew(const QByteArray &body, QJsonObject &out)
 	static const QRegularExpression author(QStringLiteral("data-author=\"([^\"]*)\""));
 	static const QRegularExpression started(QStringLiteral("structItem-startDate.*?datetime=\"([^\"]+)\""),
 						QRegularExpression::DotMatchesEverythingOption);
+	static const QRegularExpression updated(
+		QStringLiteral("structItem-metaItem--lastUpdate.*?datetime=\"([^\"]+)\""),
+		QRegularExpression::DotMatchesEverythingOption);
 	static const QRegularExpression tagline(QStringLiteral("<div class=\"structItem-resourceTagLine\">(.*?)</div>"),
 						QRegularExpression::DotMatchesEverythingOption);
 	static const QRegularExpression downloads(
@@ -342,10 +348,11 @@ bool parseForumNew(const QByteArray &body, QJsonObject &out)
 		o.insert(QStringLiteral("version"), plain(t.captured(4)));
 		o.insert(QStringLiteral("author"), plain(author.match(part).captured(1)));
 		o.insert(QStringLiteral("published"), started.match(part).captured(1));
+		o.insert(QStringLiteral("updated"), updated.match(part).captured(1));
 		o.insert(QStringLiteral("tagline"), plain(tagline.match(part).captured(1)));
 		QString dl = downloads.match(part).captured(1);
 		dl.remove(QRegularExpression(QStringLiteral("[^\\d]")));
-		o.insert(QStringLiteral("downloads"), dl.toInt());
+		o.insert(QStringLiteral("downloads"), dl.isEmpty() ? -1 : dl.toInt());
 		items.append(o);
 	}
 	if (items.isEmpty())
@@ -389,6 +396,9 @@ public:
 			if (parse == parseReleases ? forObs != currentObsMajor() : forObs == 0)
 				haveCached = false;
 		}
+		// Hasta la 0.3.2 de esta lista solo se guardaban las versiones
+		if (haveCached && parse == parseForumList && !cached->data.contains(QStringLiteral("items")))
+			haveCached = false;
 		if (haveCached && !force_ && !forceThis && cached->fetched.isValid() &&
 		    cached->fetched.secsTo(now) < ttl) {
 			f.ok = true;
@@ -542,6 +552,9 @@ QJsonObject NewPlugin::toJson() const
 	o.insert(QStringLiteral("author"), author);
 	o.insert(QStringLiteral("tagline"), tagline);
 	o.insert(QStringLiteral("published"), published.toString(Qt::ISODate));
+	o.insert(QStringLiteral("updated"), updated.toString(Qt::ISODate));
+	o.insert(QStringLiteral("fresh"), fresh);
+	o.insert(QStringLiteral("modules"), QJsonArray::fromStringList(modules));
 	o.insert(QStringLiteral("downloads"), downloads);
 	o.insert(QStringLiteral("platforms"), platforms);
 	o.insert(QStringLiteral("bits"), bits);
@@ -560,6 +573,12 @@ NewPlugin NewPlugin::fromJson(const QJsonObject &o)
 	n.author = o.value(QStringLiteral("author")).toString();
 	n.tagline = o.value(QStringLiteral("tagline")).toString();
 	n.published = QDateTime::fromString(o.value(QStringLiteral("published")).toString(), Qt::ISODate);
+	n.updated = QDateTime::fromString(o.value(QStringLiteral("updated")).toString(), Qt::ISODate);
+	if (!n.updated.isValid())
+		n.updated = n.published;
+	n.fresh = o.value(QStringLiteral("fresh")).toBool(true);
+	for (const QJsonValue m : o.value(QStringLiteral("modules")).toArray())
+		n.modules << m.toString();
 	n.downloads = o.value(QStringLiteral("downloads")).toInt();
 	n.platforms = o.value(QStringLiteral("platforms")).toString();
 	n.bits = o.value(QStringLiteral("bits")).toString();
@@ -593,6 +612,7 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 	state.insert(QStringLiteral("forced"), settings.forceDirect);
 	state.insert(QStringLiteral("generated"),
 		     (ownFetch.ok ? generated : sources.bundledGenerated).toString(Qt::ISODate));
+	state.insert(QStringLiteral("bundled"), !ownFetch.ok); // la fecha es de la copia incluida en el plugin
 	state.insert(QStringLiteral("retire"), ownFetch.data.value(QStringLiteral("retire")));
 	if (!settings.forceDirect && !ownFetch.ok)
 		state.insert(QStringLiteral("error"), ownFetch.error);
@@ -613,8 +633,13 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 	// catálogo vivo no hace falta: él ya lee la lista entera cada 6 h
 	Fetch latest;
 	if (!live)
-		latest = fetcher.get(kForumLatest, kLatestTtlSeconds, false, parseForumLatest);
-	const QJsonObject forumLatest = latest.data.value(QStringLiteral("resources")).toObject();
+		latest = fetcher.get(kForumLatest, kLatestTtlSeconds, false, parseForumList);
+	QJsonObject forumLatest; // id -> versión
+	for (const QJsonValue v : latest.data.value(QStringLiteral("items")).toArray()) {
+		const QString version = v.toObject().value(QStringLiteral("version")).toString();
+		if (!version.isEmpty())
+			forumLatest.insert(v.toObject().value(QStringLiteral("id")).toString(), version);
+	}
 
 	const int total = int(items.size());
 	int done = 0;
@@ -863,25 +888,49 @@ CheckOutput runCheck(const QVector<CheckItem> &items, Cache cache, const Setting
 		res.note = errors.join(QLatin1Char('\n'));
 		out.results.insert(item.module, res);
 	}
-	// Lo publicado en el último mes: una página de la lista y la de cada recurso (plataformas, OBS mínimo,
-	// código fuente), todo con caché de 24 h (SPEC.md, sección 9c)
-	if (!cancel) {
-		const Fetch list = fetcher.get(kForumNew, kTtlSeconds, false, parseForumNew);
-		const QDateTime since = QDateTime::currentDateTimeUtc().addDays(-kNewDays);
-		for (const QJsonValue v : list.data.value(QStringLiteral("items")).toArray()) {
+	// Lo publicado o actualizado en el último mes, en el orden del foro (SPEC.md, sección 9c). Plataformas, OBS
+	// mínimo y repo salen del catálogo; si no los trae, o el plugin es recién publicado, de la página del
+	// recurso. Todo con caché de 24 h
+	const QDateTime since = now.addDays(-kNewDays);
+	const QJsonObject recent = ownFetch.data.value(QStringLiteral("recent")).toObject();
+	QSet<QString> seen; // un plugin puede pasar de una página a la otra entre las dos lecturas
+	bool older = false;
+	for (int page = 1; page <= kNewPages && !older && !cancel; ++page) {
+		const Fetch list = page == 1 && latest.ok
+					   ? latest
+					   : fetcher.get(page == 1
+								 ? kForumLatest
+								 : kForumLatest + QStringLiteral("&page=%1").arg(page),
+							 kTtlSeconds, false, parseForumList);
+		const QJsonArray found = list.data.value(QStringLiteral("items")).toArray();
+		older = found.isEmpty();
+		for (const QJsonValue v : found) {
 			if (cancel)
 				break;
-			const QJsonObject item = v.toObject();
-			const QDateTime published =
-				QDateTime::fromString(item.value(QStringLiteral("published")).toString(), Qt::ISODate);
-			if (!published.isValid() || published < since)
+			NewPlugin n = NewPlugin::fromJson(v.toObject());
+			if (!n.updated.isValid() || seen.contains(n.id))
 				continue;
-			NewPlugin n = NewPlugin::fromJson(item);
-			const Fetch page = fetcher.get(n.url, kTtlSeconds, false, parseForumPage);
-			n.platforms = page.data.value(QStringLiteral("platforms")).toString();
-			n.bits = page.data.value(QStringLiteral("bits")).toString();
-			n.minObs = page.data.value(QStringLiteral("minObsText")).toString();
-			n.source = page.data.value(QStringLiteral("source")).toString();
+			if (n.updated < since) {
+				older = true;
+				break;
+			}
+			seen.insert(n.id);
+			n.fresh = n.published.isValid() && n.published >= since;
+			const QJsonObject known = recent.value(n.id).toObject();
+			const QString repo = known.value(QStringLiteral("repo")).toString();
+			for (const QJsonValue m : known.value(QStringLiteral("modules")).toArray())
+				n.modules << m.toString();
+			if (n.fresh || repo.isEmpty()) {
+				const Fetch resource = fetcher.get(n.url, kTtlSeconds, false, parseForumPage);
+				n.platforms = resource.data.value(QStringLiteral("platforms")).toString();
+				n.bits = resource.data.value(QStringLiteral("bits")).toString();
+				n.minObs = resource.data.value(QStringLiteral("minObsText")).toString();
+				n.source = resource.data.value(QStringLiteral("source")).toString();
+			} else {
+				n.platforms = known.value(QStringLiteral("platforms")).toString();
+				n.minObs = known.value(QStringLiteral("minObsText")).toString();
+				n.source = QStringLiteral("https://github.com/") + repo;
+			}
 			out.discovered.append(n);
 		}
 	}

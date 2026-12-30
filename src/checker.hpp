@@ -89,7 +89,10 @@ struct NewPlugin {
 	QString author;
 	QString tagline;
 	QDateTime published;
-	int downloads = 0;
+	QDateTime updated;
+	bool fresh = true;   // publicado hace menos de 30 días; si no, lo reciente es una actualización
+	QStringList modules; // del catálogo, para saber si ya está instalado
+	int downloads = 0;   // -1: el foro no lo dice (los que se bajan de otra página)
 	// De la página del recurso; vacíos si no se pudo leer
 	QString platforms; // "Windows, Mac OS X, Linux"
 	QString bits;      // "64-bit"
@@ -127,7 +130,7 @@ public:
 	const QVector<NewPlugin> &discovered() const { return discovered_; }
 	QDateTime lastCheck() const { return lastCheck_; }
 	int githubRemaining() const { return githubRemaining_; }
-	// Catálogo propio en la última revisión: {live, generated, retire, error, forced}
+	// Catálogo propio en la última revisión: {live, generated, bundled, retire, error, forced}
 	const QJsonObject &catalogState() const { return catalogState_; }
 	int updateCount() const;
 
