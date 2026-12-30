@@ -570,7 +570,13 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 	newPage_ = new QWidget(this);
 	auto *newLayout = new QVBoxLayout(newPage_);
 	newLayout->setContentsMargins(0, 6, 0, 0);
+#if defined(_WIN32)
 	auto *newHint = new QLabel(T("New.Hint"), newPage_);
+#elif defined(__APPLE__)
+	auto *newHint = new QLabel(T("New.Hint.NoInstall").arg(QStringLiteral("macOS")), newPage_);
+#else
+	auto *newHint = new QLabel(T("New.Hint.NoInstall").arg(QStringLiteral("Linux")), newPage_);
+#endif
 	newHint->setWordWrap(true);
 	newLayout->addWidget(newHint);
 	auto *newGrid = new QGridLayout;
@@ -1104,6 +1110,26 @@ QString forumIdOf(const QString &url)
 	static const QRegularExpression id(QStringLiteral("/resources/[^/]*?\\.?(\\d+)/?$"));
 	return id.match(url).captured(1);
 }
+
+// Instalar es solo de Windows: en los demás la pestaña de nuevos lleva a la página del foro
+#ifdef _WIN32
+constexpr bool kCanInstall = true;
+#else
+constexpr bool kCanInstall = false;
+#endif
+
+// Las plataformas del plugin incluyen esta; si la página no las dice, no se descarta
+bool runsHere(const QString &platforms)
+{
+#if defined(_WIN32)
+	const auto here = QStringLiteral("Windows");
+#elif defined(__APPLE__)
+	const auto here = QStringLiteral("mac"); // "Mac OS X" en el foro, "macOS" en el catálogo
+#else
+	const auto here = QStringLiteral("Linux");
+#endif
+	return platforms.isEmpty() || platforms.contains(here, Qt::CaseInsensitive);
+}
 } // namespace
 
 // Pestaña de nuevos: lo publicado o actualizado en el foro el último mes que sirve aquí y no está instalado
@@ -1146,8 +1172,8 @@ void ManagerDialog::fillNew()
 		    std::any_of(n.modules.begin(), n.modules.end(),
 				[&](const QString &m) { return haveModules.contains(m.toLower()); }))
 			continue;
-		// Para este equipo: Windows y 64 bits, si la página lo dice
-		if (!n.platforms.isEmpty() && !n.platforms.contains(QStringLiteral("Windows"), Qt::CaseInsensitive))
+		// Para este equipo: su sistema y 64 bits, si la página lo dice
+		if (!runsHere(n.platforms))
 			continue;
 		if (!n.bits.isEmpty() && !n.bits.contains(QStringLiteral("64")))
 			continue;
@@ -1206,7 +1232,7 @@ void ManagerDialog::fillNew()
 		lay->setSpacing(6);
 		if (pendingIds.contains(n.id)) {
 			lay->addWidget(new QLabel(T("New.Pending"), cell));
-		} else if (!storeOnly) {
+		} else if (kCanInstall && !storeOnly) {
 			auto *install = cellButton(T("New.Install"), cell);
 			accentButton(install);
 			install->setEnabled(!tooNew && !updates->busy() && !bulkRunning_);
