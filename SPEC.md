@@ -108,7 +108,7 @@ Comparación de versiones: semver con prerelease; formatos de 1 a 4 números com
 ## 9. Instalar y actualizar (Windows)
 
 1. **Elegir el archivo**: del release, el asset `*windows-x64*.zip` primero, luego `.msi`. Un `.exe` instalador solo se abre (nunca en silencio). Se muestran nombre, tamaño y SHA-256; si el archivo está firmado se muestra el firmante (Authenticode).
-2. **Descargar y revisar** a `plugin_config/schnusky-plugin-manager/staging/<módulo>/`. Zip: rechazar rutas con `..` o absolutas; ubicar la DLL `<módulo>.dll` y `data/` aunque vengan en `bin/64bit`, en `<módulo>/` o planos.
+2. **Descargar y revisar** a `plugin_config/schnusky-plugin-manager/staging/<módulo>/`. Zip: rechazar rutas con `..` o absolutas; ubicar la DLL `<módulo>.dll` y `data/` aunque vengan en `bin/64bit`, en `<módulo>/` o planos. Si el zip no trae `<módulo>.dll`, el autor pudo renombrarla (`obs-frame-interleave-filter` 0.2.0 → `frame-interleave-filter` 0.3.0, 2026-12-29): se acepta la única DLL de plugin que se llama igual sin contar «obs» ni los guiones. Se instala con el nombre nuevo y en el mismo trabajo se quita la copia vieja (respaldada), porque con las dos OBS cargaría el plugin dos veces. Si ninguna se parece, o la nueva ya está instalada aparte, no se instala nada y se dice qué trae el zip.
 3. **Preparar**: dejar en staging la estructura final `<módulo>/<módulo>.dll` + `data/` (formato nuevo).
 4. **Aplicar al cerrar OBS**: una DLL cargada no se puede reemplazar. Al evento `OBS_FRONTEND_EVENT_EXIT` se lanza `schnusky-pm-apply.exe` (incluido en el plugin), que espera a que termine el proceso de OBS y entonces:
    - respalda la carpeta actual a `backups/<módulo>/<versión>/` (se guardan las 2 últimas);

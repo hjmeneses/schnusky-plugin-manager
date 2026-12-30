@@ -749,7 +749,9 @@ ManagerDialog::ManagerDialog(QWidget *parent) : QDialog(parent)
 		}
 		fillResults();
 		fillNew();
-		status_->setText(T("Update.Prepared").arg(nameOf(module)));
+		const QString renamed = service->pendingRename(real);
+		status_->setText(renamed.isEmpty() ? T("Update.Prepared").arg(nameOf(module))
+						   : T("Update.PreparedRenamed").arg(nameOf(module), renamed));
 		if (bulkRunning_)
 			continueBulk(module, QString());
 	});

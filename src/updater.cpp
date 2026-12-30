@@ -37,6 +37,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <QTextStream>
 #include <QUrl>
@@ -273,7 +274,7 @@ QString versionFromName(const QString &name)
 
 // Sin manifest.json, OBS 33 muestra el plugin sin nombre ni versión (SPEC.md, sección 6.1). Si el zip no trae
 // uno, se hace con el que tenía instalado (autores, URLs, id) y la versión nueva; si no había, uno mínimo
-void writeManifest(const UpdateRequest &req, const QString &ready, const QString &version)
+void writeManifest(const UpdateRequest &req, const QString &oldModule, const QString &ready, const QString &version)
 {
 	const QString path = QDir(ready).filePath(QStringLiteral("data/manifest.json"));
 	if (QFileInfo::exists(path))
@@ -284,7 +285,7 @@ void writeManifest(const UpdateRequest &req, const QString &ready, const QString
 		m = QJsonDocument::fromJson(old.readAll()).object();
 	if (!m.contains(QStringLiteral("display_name")))
 		m.insert(QStringLiteral("display_name"), req.displayName.isEmpty() ? req.module : req.displayName);
-	if (!m.contains(QStringLiteral("name")))
+	if (!m.contains(QStringLiteral("name")) || m.value(QStringLiteral("name")).toString() == oldModule)
 		m.insert(QStringLiteral("name"), req.module);
 	if (!m.contains(QStringLiteral("id")))
 		m.insert(QStringLiteral("id"),
@@ -309,18 +310,22 @@ void writeManifest(const UpdateRequest &req, const QString &ready, const QString
 		out.commit();
 }
 
+// <módulo>.dll de 64 bits en cualquier subcarpeta; vacío si no está
+QString findModuleDll(const QString &dir, const QString &module)
+{
+	QDirIterator it(dir, {module + QStringLiteral(".dll")}, QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext()) {
+		const QString f = it.next();
+		if (!f.contains(QStringLiteral("32bit"), Qt::CaseInsensitive))
+			return f;
+	}
+	return {};
+}
+
 // Deja el contenido del zip como <módulo>/<módulo>.dll + data/, venga como venga (SPEC.md, sección 9.3)
 bool normalize(const QString &extracted, const QString &module, const QString &ready, QString *error)
 {
-	QString dll;
-	QDirIterator it(extracted, {module + QStringLiteral(".dll")}, QDir::Files, QDirIterator::Subdirectories);
-	while (it.hasNext()) {
-		const QString f = it.next();
-		if (f.contains(QStringLiteral("32bit"), Qt::CaseInsensitive))
-			continue;
-		dll = f;
-		break;
-	}
+	const QString dll = findModuleDll(extracted, module);
 	if (dll.isEmpty()) {
 		*error = QStringLiteral("the archive has no %1.dll").arg(module);
 		return false;
@@ -554,9 +559,8 @@ void UpdateService::startWorker(std::function<void()> fn)
 	worker_ = std::thread(std::move(fn));
 }
 
-// Instalación nueva: el módulo es la DLL de 64 bits que exporta obs_module_load. Con varias, la que se parece al
-// nombre del recurso; si ninguna se distingue, error (no se adivina)
-static QString detectPluginModule(const QString &extracted, const QString &title, QString *error)
+// Los plugins de OBS de 64 bits que trae el archivo: las DLL que exportan obs_module_load, sin repetir
+static QStringList pluginModulesIn(const QString &extracted)
 {
 	QStringList found;
 	QDirIterator it(extracted, {QStringLiteral("*.dll")}, QDir::Files, QDirIterator::Subdirectories);
@@ -574,6 +578,57 @@ static QString detectPluginModule(const QString &extracted, const QString &title
 		if (!seen)
 			found << stem;
 	}
+	return found;
+}
+
+// "obs-frame-interleave-filter" y "frame-interleave-filter" -> "frameinterleavefilter"
+static QString bareModuleName(const QString &module)
+{
+	const QString obs = QStringLiteral("obs");
+	QString n = plainName(module);
+	if (n.startsWith(obs))
+		n.remove(0, obs.size());
+	if (n.endsWith(obs))
+		n.chop(obs.size());
+	return n;
+}
+
+// El archivo no trae la DLL del plugin instalado: si el autor le cambió el nombre (obs-frame-interleave-filter 0.2.0
+// -> frame-interleave-filter 0.3.0), la nueva es la única que se llama igual sin contar "obs" ni los guiones. Si
+// ninguna se parece, o si la nueva ya está instalada aparte, error: ni se adivina ni se pisa otro plugin
+static QString renamedModule(const QString &extracted, const QString &module, const QSet<QString> &loaded,
+			     QString *error)
+{
+	const QStringList found = pluginModulesIn(extracted);
+	if (found.isEmpty()) {
+		*error = QString::fromUtf8(obs_module_text("Update.Error.NoPluginDll"));
+		return {};
+	}
+	const QString want = bareModuleName(module);
+	QStringList same;
+	for (const QString &s : found) {
+		if (!want.isEmpty() && bareModuleName(s) == want)
+			same << s;
+	}
+	if (same.size() != 1) {
+		*error = QString::fromUtf8(obs_module_text("Update.Error.OtherPlugin"))
+				 .arg(module, found.join(QStringLiteral(", ")));
+		return {};
+	}
+	const QString renamed = same.first();
+	if (loaded.contains(renamed.toLower()) ||
+	    !findModuleDll(QDir(pluginsRoot()).filePath(renamed), renamed).isEmpty()) {
+		*error = QString::fromUtf8(obs_module_text("Update.Error.RenamedInstalled")).arg(module, renamed);
+		return {};
+	}
+	return renamed;
+}
+
+// Instalación nueva: el módulo es el plugin que trae el archivo. Con varios, el que se parece al nombre del recurso;
+// si ninguno se distingue, error (no se adivina)
+static QString detectPluginModule(const QString &extracted, const QString &title, QString *error)
+{
+	const QStringList found = pluginModulesIn(extracted);
 	if (found.size() == 1)
 		return found.first();
 	if (found.isEmpty()) {
@@ -762,12 +817,21 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 	bool preferMsi = false;
 	for (const InstallerRecord &rec : installerRecords(req))
 		preferMsi = preferMsi || rec.kind == QStringLiteral("msi");
-	startWorker([this, req, asset, settings, preferMsi]() {
+	// Los módulos cargados se leen aquí, en el hilo de la ventana
+	QSet<QString> loaded;
+	obs_enum_modules(
+		[](void *param, obs_module_t *mod) {
+			const QString file = QString::fromUtf8(obs_get_module_file_name(mod));
+			static_cast<QSet<QString> *>(param)->insert(QFileInfo(file).completeBaseName().toLower());
+		},
+		&loaded);
+	startWorker([this, req, asset, settings, preferMsi, loaded]() {
 		QString dir = QDir(stagingDir()).filePath(req.module);
 		QDir(dir).removeRecursively();
 		QString downloads = QDir(dir).filePath(QStringLiteral("download"));
 		QString extracted = QDir(dir).filePath(QStringLiteral("extract"));
-		// El módulo de una instalación nueva se sabe al abrir el archivo
+		// El módulo de una instalación nueva se sabe al abrir el archivo; el de una actualización también
+		// cambia si el autor renombró la DLL (SPEC.md, sección 9.3)
 		QString module = req.module;
 		QString ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
 		QString archive;
@@ -807,6 +871,8 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 								     : QFileInfo(f.name).fileName());
 			assetName = f.name;
 			error.clear();
+			module = req.module;
+			ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
 
 			const HttpResponse r = httpDownload(f.url, archive, &cancel_, onProgress);
 			kind = f.msi ? QStringLiteral("msi") : QStringLiteral("zip");
@@ -901,10 +967,11 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 						runTar({QStringLiteral("-xf"), archive, QStringLiteral("-C"),
 							extracted},
 						       nullptr, &error);
-					if (error.isEmpty() && req.detectModule) {
+					if (error.isEmpty() && req.detectModule)
 						module = detectPluginModule(extracted, req.displayName, &error);
-						ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
-					}
+					else if (error.isEmpty() && findModuleDll(extracted, module).isEmpty())
+						module = renamedModule(extracted, req.module, loaded, &error);
+					ready = QDir(dir).filePath(QStringLiteral("ready/") + module);
 					if (error.isEmpty())
 						normalize(extracted, module, ready, &error);
 				}
@@ -954,8 +1021,11 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			if (module.isEmpty())
 				fail(text("Update.Error.NoPluginDll"));
 		}
+		// Un plugin renombrado se queda en la carpeta de staging del nombre viejo, que es el de su fila hasta
+		// que se aplique: ahí se ve como pendiente y se puede cancelar
+		const bool renamed = !req.detectModule && module != req.module;
 		// La carpeta de staging se llamaba con la clave provisional: pasa a llamarse como el módulo
-		if (error.isEmpty() && module != req.module) {
+		if (error.isEmpty() && req.detectModule && module != req.module) {
 			const QString finalDir = QDir(stagingDir()).filePath(module);
 			if (QFileInfo::exists(QDir(finalDir).filePath(QStringLiteral("job.txt")))) {
 				fail(text("Update.Error.AlreadyPending").arg(module));
@@ -994,7 +1064,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 			if (described.repo.isEmpty())
 				described.repo = discoveredRepo;
 			if (!msi && !exe)
-				writeManifest(described, ready, version);
+				writeManifest(described, req.module, ready, version);
 			QList<QPair<QString, QString>> job{
 				{QStringLiteral("type"), msi   ? QStringLiteral("msi")
 							 : exe ? QStringLiteral("installer")
@@ -1010,12 +1080,19 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 				 native(msi || exe ? archive : ready)},
 				{QStringLiteral("target"), native(QDir(pluginsRoot()).filePath(module))},
 			};
-			for (const QString &p : currentInstallPaths(described))
+			// Lo que se quita es lo instalado, con el nombre viejo si cambió: con las dos copias, OBS
+			// cargaría el plugin dos veces
+			const UpdateRequest &current = renamed ? req : described;
+			for (const QString &p : currentInstallPaths(current))
 				job.append({QStringLiteral("remove"), p});
+			// Restos sin DLL en la carpeta del nombre nuevo: al respaldo también
+			const QString target = QDir(pluginsRoot()).filePath(module);
+			if (renamed && QFileInfo(target).isDir())
+				job.append({QStringLiteral("remove"), native(target)});
 			// Instaladores viejos de este plugin: su registro deja de valer (sección 9.5)
 			if (!exe)
-				appendInstallerCleanup(described, job, msi);
-			if (writeJob(module, job, &error)) {
+				appendInstallerCleanup(current, job, msi);
+			if (writeJob(renamed ? req.module : module, job, &error)) {
 				QDir(extracted).removeRecursively();
 				if (!msi &&
 				    !exe) // solo queda ready/ y job.txt; el MSI o el .exe se quedan en download/
@@ -1027,7 +1104,7 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 
 		QMetaObject::invokeMethod(
 			this,
-			[this, module = req.module, installed = module, error,
+			[this, module = req.module, installed = module, error, renamed,
 			 source = !discoveredRepo.isEmpty() ? QStringLiteral("https://github.com/") + discoveredRepo
 				  : req.detectModule        ? req.forumUrl
 							    : QString()] {
@@ -1044,7 +1121,22 @@ bool UpdateService::prepare(const UpdateRequest &req, const Asset &asset)
 							sources.save();
 						}
 					}
-					preparedAs_.insert(module, installed);
+					// Lo que el usuario eligió para el plugin sigue con su nombre nuevo
+					if (renamed) {
+						Sources sources = Sources::load();
+						if (sources.byModule.contains(module) &&
+						    !sources.byModule.contains(installed)) {
+							sources.byModule.insert(installed,
+										sources.byModule.value(module));
+							sources.save();
+						}
+						Settings s = Settings::load();
+						if (s.channel.contains(module) && !s.channel.contains(installed)) {
+							s.channel.insert(installed, s.channel.value(module));
+							s.save();
+						}
+					}
+					preparedAs_.insert(module, renamed ? module : installed);
 					obs_log(LOG_INFO, "update for %s prepared as %s; applied when OBS closes",
 						module.toUtf8().constData(), installed.toUtf8().constData());
 					emit prepared(module);
@@ -1073,6 +1165,12 @@ QStringList UpdateService::pendingModules() const
 QString UpdateService::pendingVersion(const QString &module) const
 {
 	return readJob(module).value(QStringLiteral("version"));
+}
+
+QString UpdateService::pendingRename(const QString &module) const
+{
+	const QString target = readJob(module).value(QStringLiteral("module"));
+	return target.compare(module, Qt::CaseInsensitive) == 0 ? QString() : target;
 }
 
 void UpdateService::cancelPending(const QString &module)

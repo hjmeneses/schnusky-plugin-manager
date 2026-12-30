@@ -132,6 +132,8 @@ public:
 	QStringList pendingModules() const;
 	QString pendingVersion(const QString &module) const;
 	QString pendingType(const QString &module) const; // update, msi, installer, rollback, move, clean
+	// Si lo pendiente deja el plugin con otro nombre de módulo (el autor renombró la DLL), cuál; vacío si no
+	QString pendingRename(const QString &module) const;
 	// Una instalación nueva se prepara con una clave provisional: el módulo con que quedó (o la misma clave)
 	QString preparedModule(const QString &key) const { return preparedAs_.value(key, key); }
 	void cancelPending(const QString &module);
